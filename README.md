@@ -17,6 +17,11 @@ Copy `ST Comp.vst3` to `~/Library/Audio/Plug-Ins/VST3/` and `ST Comp.component` 
 The builds are ad-hoc signed. If macOS blocks them, run
 `xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/"ST Comp.vst3" ~/Library/Audio/Plug-Ins/Components/"ST Comp.component"`.
 
+**Download (Windows, 64-bit):**
+[ST-Comp-Windows.zip](https://github.com/davidstokarski/st-comp/releases/latest/download/ST-Comp-Windows.zip).
+On Windows (64-bit, VST3), extract the zip and run `Install.cmd`, or copy `ST Comp.vst3` to
+`C:\Program Files\Common Files\VST3\`. The builds aren't code-signed yet: if Windows warns you, choose More info, then Run anyway.
+
 ## The styles
 
 Each style is one entry in a table (`Source/Styles.cpp`) that sets the detector, the curve, the timing and the colour.
