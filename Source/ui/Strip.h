@@ -5,8 +5,8 @@ namespace stcomp
 {
 
 /** ST Comp's module in the multiview (st::MultiView via StCompProcessor::createStripView): the style (click for a
-    native menu), live gain change, a bypass switch, a level / gain history with the threshold and
-    Threshold / Ratio / Attack / Release / Mix / Output knobs. Other ST plug-ins render it off screen and forward
+    native menu), live gain change, a bypass switch, a level / gain history (HistoryRaster) with the
+    threshold and Threshold / Ratio / Attack / Release / Mix / Output knobs. Other ST plug-ins render it off screen and forward
     the mouse, so it is knobs and self-handled clicks only. */
 class CompStrip : public juce::Component, private juce::Timer
 {
@@ -27,6 +27,7 @@ private:
     StCompProcessor& proc;
     st::HistoryReader reader;
     st::SmoothScroll scroll;
+    HistoryRaster raster;
     std::vector<std::unique_ptr<st::Knob>> knobs;
     juce::Rectangle<int> styleArea, historyArea, powerArea;
     float gr = 0.0f;
