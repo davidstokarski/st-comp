@@ -37,8 +37,8 @@ StCompProcessor::StCompProcessor()
 {
     refs.bind (apvts);
     registerFactoryPresets (presets);
-    stcomp::style::applyTheme();                   // graphite with an emerald accent
-    st::Knob::setDoubleClickEntersValue (true);    // Pro-style: double-click types a value, Cmd-click resets
+    stcomp::style::applyTheme();                   // graphite, warm white and purple
+    st::Knob::setDoubleClickEntersValue (true);    // double-click types a value, Cmd-click resets
     apvts.addParameterListener (ids::quality, this);
     apvts.addParameterListener (ids::lookahead, this);
 }

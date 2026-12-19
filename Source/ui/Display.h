@@ -5,7 +5,7 @@
 namespace stcomp
 {
 
-/** The main display (Pro-style level history): input level as a dark fill rising from the bottom, output level as
+/** The main display (level history): input level as a dark fill rising from the bottom, output level as
     a lighter fill with a stroke, gain reduction as a red trace hanging from the top (upward gain in blue), all on
     one dB scale, newest at the right. The threshold is a dashed line you drag (anywhere on it, or by its pill
     handle). The running style is a chip at the top left; click it for the style menu. */

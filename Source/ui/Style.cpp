@@ -5,36 +5,34 @@ namespace stcomp::style
 
 void applyTheme()
 {
-    // Graphite with a deep green cast: a studio tool, emerald for the identity, red for what it takes away.
+    // The same graphite as ST EQ, ST Sat, ST Split and ST Sample. Two hues only, shared with ST Split: warm white for
+    // everything you set, purple for what the compressor does.
     auto& t = st::Theme::get();
-    t.bg0 = juce::Colour (0xff070a09);
-    t.bg1 = juce::Colour (0xff0c100f);
-    t.bg2 = juce::Colour (0xff131816);
-    t.bg3 = juce::Colour (0xff1b211f);
-    t.bg4 = juce::Colour (0xff262d2a);
-    t.stroke = juce::Colour (0xff242b28);
-    t.strokeSoft = juce::Colour (0xff151a18);
+    t.style = st::Theme::Style::silk;             // smoked glass, lifted tabs, open knob outlines, sentence case
+    t.displayTop  = juce::Colour (0xff27252c);
+    t.displayGlow = juce::Colour (0xff3b3a43);
+    t.bg0 = juce::Colour (0xff111013);
+    t.bg1 = juce::Colour (0xff18171b);
+    t.bg2 = juce::Colour (0xff1f1e23);
+    t.bg3 = juce::Colour (0xff29282e);
+    t.bg4 = juce::Colour (0xff36353c);
+    t.stroke = juce::Colour (0xff36353b);
+    t.strokeSoft = juce::Colour (0xff201f24);
     t.highlight = juce::Colour (0x12ffffff);
-    t.displayTop = juce::Colour (0xff0f1916);    // dark green haze at the top of the window
-    t.displayGlow = juce::Colour (0xff163a2f);   // soft emerald light
-    t.glassPanel = juce::Colour (0xbd111715);
-    t.knobLight = juce::Colour (0xffb8bdbb);
-    t.knobDark = juce::Colour (0xff676c6a);
-    t.buttonTop = juce::Colour (0xff525856);
-    t.buttonBottom = juce::Colour (0xff3a3f3d);
-    t.text = juce::Colour (0xffecf2ef);
-    t.textDim = juce::Colour (0xffa1aba6);
-    t.textFaint = juce::Colour (0xff65706b);
-    t.accent = juce::Colour (0xff2fc896);        // emerald
-    t.accent2 = juce::Colour (0xff8de9c7);       // mint
-    t.spectrum = juce::Colour (0xffa9c3b9);
-    t.curve = juce::Colour (0xffe3f6ed);
-    t.danger = juce::Colour (0xffff5a4c);        // gain reduction
-    t.positive = juce::Colour (0xff5cb8ff);      // upward gain
-    t.warning = juce::Colour (0xffffcf5c);
+    t.glassPanel = juce::Colour (0xa8292830);
+    t.text = juce::Colour (0xffeeedf1);
+    t.textDim = juce::Colour (0xffa3a1aa);
+    t.textFaint = juce::Colour (0xff8f8d97);
+    t.spectrum = juce::Colour (0xffd9d7e0);       // level history and meters
+    t.curve = juce::Colour (0xfff4f1f8);          // the knee curve
+    t.accent = juce::Colour (0xffe6dccd);         // warm white: knobs, threshold, what is switched on
+    t.accent2 = juce::Colour (0xffe6dccd);
+    t.danger = juce::Colour (0xffe9857c);         // clipping and destructive states only
+    t.positive = juce::Colour (0xff5b9bf0);       // upward gain
+    t.warning = juce::Colour (0xffd8d04f);
 }
 
-juce::Colour grColour() { return st::Theme::get().danger; }
+juce::Colour grColour() { return juce::Colour (0xffa873f2); }
 juce::Colour upColour() { return st::Theme::get().positive; }
 
 void paintBackdrop (juce::Graphics& g, juce::Rectangle<float> r)

@@ -2,7 +2,7 @@
 
 A general-purpose compressor with thirteen styles, from a transparent digital Clean to FET, Opto, Vari-Mu, Diode and
 **LA-76**, an optical leveller running into a FET peak stage. Every style shares the same controls, so you can switch
-between them with the settings in place and hear the difference. It has a Pro-style level display, a knee display
+between them with the settings in place and hear the difference. It has a full-window level display, a knee display
 you can drag, lookahead, hold, a side-chain filter with listen, mid/side and single-channel modes, and saturation
 after the compressor. It is part of the ST family, built on [st-shell](https://github.com/davidstokarski/st-shell):
 the same header, presets, A/B, undo, multiview and design language as [ST EQ](https://github.com/davidstokarski/st-eq),
@@ -25,8 +25,7 @@ On Windows (64-bit, VST3), extract the zip and run `Install.cmd`, or copy `ST Co
 ## The styles
 
 Each style is one entry in a table (`Source/Styles.cpp`) that sets the detector, the curve, the timing and the colour.
-None of them is a separate code path. Hardware names below only explain where an idea comes from; the plug-in uses
-its own style names.
+None of them is a separate code path. The circuit types named below only explain where an idea comes from.
 
 | Style | Family | How it works | Use it for |
 |---|---|---|---|
@@ -60,7 +59,7 @@ every style. The tests check this for every style.
 - Footer: **Oversampling** (off, 2x, 4x or 8x for the colour stage), **Channels** (Stereo, Mid/Side, Mid, Side, Left or
   Right), level display **Range** and **Time**, **In** gain, **Bypass**.
 - The knee display is a control too: drag sideways for threshold, up and down for ratio.
-- Pro-style gestures: double-click a knob to type a value, Cmd-click to reset, Shift to drag finely.
+- Gestures: double-click a knob to type a value, Cmd-click to reset, Shift to drag finely.
 
 ![Side chain](docs/sidechain.png)
 
@@ -91,17 +90,3 @@ auval -v aufx Stcm StAu
 ```
 
 Uses `../st-shell` when it is checked out next to this repo, otherwise fetches it. Release: `scripts/release.sh`.
-
-The interaction model (full-window level display, knee display, style/character split, side-chain filter) follows the
-Pro-series compressor conventions described in FabFilter's
-[Pro-C manual](https://www.fabfilter.com/help/pro-c/using/styleandcharacter), without FabFilter names, presets or
-artwork. Background on the hardware designs: Universal Audio's
-[1176](https://www.uaudio.com/blogs/ua/1176-collection-tips) and [LA-2A](https://www.uaudio.com/blogs/ua/la-2a-collection-tips-tricks)
-notes, Wikipedia's [LA-2A Leveling Amplifier](https://en.wikipedia.org/wiki/LA-2A_Leveling_Amplifier), and Sweetwater
-on the [1176 all-buttons mode](https://www.sweetwater.com/insync/all-button-mode-universal-audio-1176-really-explosive-drum/).
-
-Inter typeface © The Inter Project Authors, SIL Open Font License.
-
-## Contributing
-
-See the shared [contributor notes](https://github.com/davidstokarski/st-shell/blob/main/CONTRIBUTING.md) in ST Shell. All PRs to `main` need approval from @davidstokarski.

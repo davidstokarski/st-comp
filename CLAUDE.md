@@ -10,10 +10,11 @@ two-stage LA-76) on one set of controls. Built on the shared module in `../st-sh
 
 Plugin-specific notes:
 
-- North star: the Pro-series compressor interaction model (full-window level display with GR trace and threshold
-  line, knee display, style + character split, side-chain filter on its own spectrum), without FabFilter names,
-  presets or artwork. Look: graphite with a deep green cast, emerald accent, red gain reduction, blue upward gain
-  (tokens in `Source/ui/Style.cpp::applyTheme`).
+- North star: everything in one window. A full-window level display with the gain trace and a threshold line you
+  drag, a large centre dial (Threshold, ringed by the live gain reduction), a knee display, a style + character
+  split and a side-chain filter on its own spectrum. Look: the family's silk style on graphite, warm white for what
+  you set, purple for gain reduction, blue for upward gain (tokens in `Source/ui/Style.cpp::applyTheme`). Never
+  mention other companies' products, presets or artwork, in code, comments, docs or tests.
 - Parameters: `Source/Params.*` (IDs are permanent, never rename them). Styles: `Source/Styles.*` (the `Style` order is
   permanent: it is the parameter value). **A style is data**: `StyleInfo` holds up to two `StageSpec`s (detector,
   feed-forward / feedback, knee, curve shape, ratio mapping, timing limits, release type, gain smoothing) plus the
