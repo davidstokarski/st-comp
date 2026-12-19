@@ -145,21 +145,34 @@ private:
 
 //==============================================================================
 /** Side-chain detail: what the detector hears and its filter (SidechainDisplay), side-chain level, filter knobs,
-    stereo link, External input and Listen. */
-class SidechainPopover : public st::Popover
+    stereo link, External input and Listen.
+
+    The popover itself is cached as an image and the live spectrum lies on top of it as a neighbour, not a child: a
+    cached component that contains something moving is drawn again as a whole in every frame. */
+class SidechainPopover : public juce::Component
 {
 public:
     explicit SidechainPopover (StCompProcessor&);
     static constexpr int panelWidth = 620, panelHeight = 316;
 
+    /** Called on the close button and Esc. The owner should delete the popover (asynchronously). */
+    std::function<void()> onClose;
     void tick (double dt) { display.tick (dt); }
 
+    void resized() override;
+    bool keyPressed (const juce::KeyPress& k) override { return frame.keyPressed (k); }
+
 private:
-    StCompProcessor& proc;
+    struct Frame : public st::Popover
+    {
+        explicit Frame (StCompProcessor&);
+        static constexpr int spectrumHeight = 172;
+        std::vector<std::unique_ptr<PanelKnob>> knobs;
+        st::ToggleChip external, listen;
+        void layoutContent (juce::Rectangle<int>) override;
+    };
+    Frame frame;
     SidechainDisplay display;
-    std::vector<std::unique_ptr<PanelKnob>> knobs;
-    st::ToggleChip external, listen;
-    void layoutContent (juce::Rectangle<int>) override;
 };
 
 } // namespace stcomp

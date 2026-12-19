@@ -416,15 +416,30 @@ void FooterBar::BypassChip::paint (juce::Graphics& g)
 }
 
 //==============================================================================
-SidechainPopover::SidechainPopover (StCompProcessor& p)
-    : st::Popover ("Side Chain", "what the detector hears"), proc (p), display (p),
+SidechainPopover::SidechainPopover (StCompProcessor& p) : frame (p), display (p)
+{
+    setInterceptsMouseClicks (false, true);   // the margin around the panel lets clicks through
+    setWantsKeyboardFocus (true);
+    frame.setBufferedToImage (true);
+    frame.onClose = [this] { if (onClose) onClose(); };
+    addAndMakeVisible (frame);
+    addAndMakeVisible (display);
+}
+
+void SidechainPopover::resized()
+{
+    frame.setBounds (getLocalBounds());
+    display.setBounds (frame.getContentBounds().removeFromTop (Frame::spectrumHeight));
+}
+
+SidechainPopover::Frame::Frame (StCompProcessor& p)
+    : st::Popover ("Side Chain", "what the detector hears"),
       external (p.param (ids::scExternal), &p.undoManager, "External", st::Theme::get().accent2),
       listen (p.param (ids::scListen), &p.undoManager, "Listen", st::Theme::get().accent2)
 {
-    addAndMakeVisible (display);
-    auto make = [this] (const juce::String& id, const char* label, const char* tip)
+    auto make = [this, &p] (const juce::String& id, const char* label, const char* tip)
     {
-        auto k = std::make_unique<PanelKnob> (proc.param (id), &proc.undoManager, label, 19.2f);
+        auto k = std::make_unique<PanelKnob> (p.param (id), &p.undoManager, label, 19.2f);
         k->setFromCentre (id == ids::scGain || id == ids::scBellGain);
         k->setTooltip (tip);
         addAndMakeVisible (*k);
@@ -446,9 +461,9 @@ SidechainPopover::SidechainPopover (StCompProcessor& p)
     addAndMakeVisible (listen);
 }
 
-void SidechainPopover::layoutContent (juce::Rectangle<int> c)
+void SidechainPopover::Frame::layoutContent (juce::Rectangle<int> c)
 {
-    display.setBounds (c.removeFromTop (172));
+    c.removeFromTop (spectrumHeight);
     c.removeFromTop (12);
     auto chips = c.removeFromRight (96);
     external.setBounds (chips.removeFromTop (26).reduced (2, 0));

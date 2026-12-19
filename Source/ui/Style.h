@@ -30,9 +30,6 @@ void textOn (juce::Graphics&, const juce::String&, const juce::Font&, float cent
 juce::Colour dialWell();
 juce::Colour dialTick();
 
-void paintTray (juce::Graphics&, juce::Rectangle<float> area);
-void paintGlass (juce::Graphics&, juce::Rectangle<float> box, float radius = 8.0f, float opacity = 1.0f);
-
 /** Gain-reduction colour (purple), upward gain colour (blue). */
 juce::Colour grColour();
 juce::Colour upColour();

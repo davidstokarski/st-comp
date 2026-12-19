@@ -94,37 +94,4 @@ void textOn (juce::Graphics& g, const juce::String& text, const juce::Font& font
     ga.draw (g);
 }
 
-void paintTray (juce::Graphics& g, juce::Rectangle<float> r)
-{
-    const auto& t = st::Theme::get();
-    juce::Path bar;
-    bar.addRoundedRectangle (r.getX() + 6.0f, r.getY(), r.getWidth() - 12.0f, r.getHeight() + 20.0f, 16.0f, 16.0f, true, true, false, false);
-    g.setGradientFill (juce::ColourGradient (t.bg2.withAlpha (0.92f), 0.0f, r.getY(), t.bg0.withAlpha (0.96f), 0.0f, r.getBottom(), false));
-    g.fillPath (bar);
-    g.saveState();
-    g.reduceClipRegion (bar);
-    g.setGradientFill (juce::ColourGradient (t.displayGlow.withAlpha (0.18f), r.getCentreX(), r.getY(),
-                                             t.displayGlow.withAlpha (0.0f), r.getCentreX() + r.getWidth() * 0.45f, r.getY(), true));
-    g.fillRect (r);
-    g.restoreState();
-    st::paint::fadedLine (g, { r.getX() + 24.0f, r.getY() + 0.5f }, { r.getRight() - 24.0f, r.getY() + 0.5f },
-                          juce::Colours::white.withAlpha (0.10f), 1.0f, 0.18f);
-}
-
-void paintGlass (juce::Graphics& g, juce::Rectangle<float> box, float radius, float opacity)
-{
-    g.setColour (juce::Colours::black.withAlpha (0.32f * opacity));
-    g.fillRoundedRectangle (box.translated (0.0f, 3.0f).expanded (2.0f), radius + 1.0f);
-    g.setColour (st::Theme::get().glassPanel.withMultipliedAlpha (opacity));
-    g.fillRoundedRectangle (box, radius);
-    g.setColour (juce::Colours::white.withAlpha (0.035f * opacity));
-    g.drawRoundedRectangle (box.reduced (0.5f), radius, 1.0f);
-    // the top edge light: brightest in the middle, fading towards the corners
-    juce::ColourGradient edge (juce::Colours::white.withAlpha (0.0f), box.getX(), 0.0f, juce::Colours::white.withAlpha (0.0f), box.getRight(), 0.0f, false);
-    edge.addColour (0.25, juce::Colours::white.withAlpha (0.12f * opacity));
-    edge.addColour (0.75, juce::Colours::white.withAlpha (0.12f * opacity));
-    g.setGradientFill (edge);
-    g.fillRect (box.getX() + radius, box.getY() + 0.5f, box.getWidth() - 2.0f * radius, 1.0f);
-}
-
 } // namespace stcomp::style

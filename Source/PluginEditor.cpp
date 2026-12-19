@@ -17,6 +17,8 @@ StCompEditor::StCompEditor (StCompProcessor& p)
                                 (juce::Component*) &rightGlass, (juce::Component*) &meters, (juce::Component*) &knee, (juce::Component*) &panel, (juce::Component*) &footer })
         content.addAndMakeVisible (c);
 
+    for (auto* glass : { &kneeGlass, &leftGlass, &rightGlass })
+        glass->setBehindPainter ([this] (juce::Graphics& g) { display.paintScene (g); });   // without line, chip and numbers
     kneeGlass.setRadius (12.8f);
     for (auto* glass : { &leftGlass, &rightGlass }) glass->setRadius (ControlPanel::glassRadius);
     footer.setBufferedToImage (true);
@@ -98,7 +100,6 @@ void StCompEditor::toggleSidechain()
 {
     if (sidechain != nullptr) { closeSidechain(); return; }
     sidechain = std::make_unique<SidechainPopover> (proc);
-    sidechain->setBufferedToImage (true);   // its frame, shadow and knobs stand still above the moving display
     sidechain->onClose = [this]
     {
         juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<StCompEditor> (this)]
