@@ -951,9 +951,110 @@ juce::JUCEApplicationBase* createVideoApp() { return new VideoApp(); }
 
 int runUseCaseVideos (int argc, char** argv);   // UseCases.cpp
 
+template <typename T> static void findAll (juce::Component& c, std::vector<T*>& v)
+{
+    if (auto* t = dynamic_cast<T*> (&c)) v.push_back (t);
+    for (auto* k : c.getChildren()) findAll (*k, v);
+}
+static int dispCheck (juce::String dir)
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    StCompProcessor p;
+    p.setPlayConfigDetails (2, 2, 48000.0, 512);
+    p.prepareToPlay (48000.0, 512);
+    setParam (p, ids::threshold, -26.0f);
+    bool f = true;
+    runSignal (p, 900, 1024, f, 2, 0.55f, 0.04f);
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+    auto* e = dynamic_cast<StCompEditor*> (ed.get());
+    e->driveFramesManually();
+    e->setSize (1040, 690);
+    auto frame = [&] { runSignal (p, 1, 800, f, 2, 0.55f, 0.04f); e->stepFrame (1.0 / 60.0); };
+    for (int i = 0; i < 60; ++i) frame();
+    std::vector<LevelDisplay*> d; std::vector<KneeView*> k; std::vector<MeterView*> m; std::vector<st::FrostPane*> fr;
+    findAll (*e, d); findAll (*e, k); findAll (*e, m); findAll (*e, fr);
+    auto shot = [&] (const juce::String& n) { auto img = e->createComponentSnapshot (e->getLocalBounds(), true, 2.0f);
+        auto file = juce::File (dir).getChildFile (n + ".png"); file.deleteFile(); juce::FileOutputStream o (file); juce::PNGImageFormat().writeImageToStream (img, o); };
+    auto time = [&] (const char* name, juce::Component& c, std::function<void (juce::Graphics&)> fn, bool native)
+    {
+        juce::Image img = native ? juce::Image (juce::Image::ARGB, c.getWidth() * 2, c.getHeight() * 2, true, juce::NativeImageType())
+                                 : juce::Image (juce::Image::ARGB, c.getWidth() * 2, c.getHeight() * 2, true, juce::SoftwareImageType());
+        std::vector<double> t;
+        for (int i = 0; i < 150; ++i)
+        {
+            frame();
+            if (&c != d[0]) { juce::Image w (juce::Image::ARGB, 1920, 1018, true); juce::Graphics wg (w); wg.addTransform (juce::AffineTransform::scale (2.0f)); if (dynamic_cast<st::FrostPane*> (&c) != nullptr) d[0]->paint (wg); }
+            const auto t0 = juce::Time::getMillisecondCounterHiRes();
+            { juce::Graphics g (img); g.addTransform (juce::AffineTransform::scale (2.0f)); fn (g); }
+            t.push_back (juce::Time::getMillisecondCounterHiRes() - t0);
+        }
+        std::sort (t.begin(), t.end());
+        std::cout << name << (native ? " native " : " software ") << "median " << juce::String (t[75], 2) << " ms, worst " << juce::String (t[149], 2) << "\n";
+    };
+    for (bool native : { true, false })
+    {
+        time ("LevelDisplay ", *d[0], [&] (juce::Graphics& g) { d[0]->paint (g); }, native);
+        time ("KneeView     ", *k[0], [&] (juce::Graphics& g) { k[0]->paint (g); }, native);
+        time ("MeterView    ", *m[0], [&] (juce::Graphics& g) { m[0]->paint (g); }, native);
+        for (auto* x : fr) time ("FrostPane    ", *x, [&] (juce::Graphics& g) { x->paint (g); }, native);
+        time ("whole editor ", *e, [&] (juce::Graphics& g) { e->paintEntireComponent (g, true); }, native);
+    }
+    CompStrip strip (p);
+    strip.setSize (CompStrip::widthFor (116), 116);
+    runSignal (p, 8, 512, f, 2, 0.55f, 0.04f);
+    for (bool native : { true, false }) time ("CompStrip    ", strip, [&] (juce::Graphics& g) { strip.paintEntireComponent (g, true); }, native);
+    // states
+    auto src = juce::Desktop::getInstance().getMainMouseSource();
+    auto ev = [&] (juce::Component& c, juce::Point<float> pos, juce::Point<float> down, bool dragged)
+    { const auto now = juce::Time::getCurrentTime(); return juce::MouseEvent (src, pos, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier), 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, &c, &c, now, down, now, 1, dragged); };
+    const auto pill = [&] { return juce::Point<float> (851.0f, 17.8f + 426.24f * -(float) p.param (ids::threshold).convertFrom0to1 (p.param (ids::threshold).getValue()) / d[0]->getRangeDb()); };
+    const auto at = pill();
+    d[0]->mouseMove (ev (*d[0], at, at, false));
+    for (int i = 0; i < 30; ++i) frame();
+    shot ("s_hoverline");
+    d[0]->mouseDown (ev (*d[0], at, at, false));
+    d[0]->mouseDrag (ev (*d[0], at.translated (0, 88.8f), at, true));
+    check (std::abs (p.apvts.getRawParameterValue (ids::threshold)->load() + 36.0f) < 0.2f, "drag 88.8 px = 10 dB: " + juce::String (p.apvts.getRawParameterValue (ids::threshold)->load()));
+    d[0]->mouseUp (ev (*d[0], at, at, true));
+    const auto at2 = pill();
+    d[0]->mouseDoubleClick (ev (*d[0], at2, at2, false));
+    std::cout << "after double-click " << p.apvts.getRawParameterValue (ids::threshold)->load() << " default " << p.param (ids::threshold).convertFrom0to1 (p.param (ids::threshold).getDefaultValue()) << "\n";
+    const auto c = d[0]->getStyleChipBounds().getCentre();
+    d[0]->mouseMove (ev (*d[0], c, c, false));
+    auto kc = k[0]->getLocalBounds().getCentre().toFloat();
+    k[0]->mouseEnter (ev (*k[0], kc, kc, false));
+    setParam (p, ids::threshold, -60.0f);
+    d[0]->setRangeDb (24.0f);
+    for (int i = 0; i < 30; ++i) frame();
+    shot ("s_range24_chip");
+    setParam (p, ids::threshold, 0.0f);
+    d[0]->setRangeDb (60.0f); d[0]->setSeconds (16.0f);
+    for (int i = 0; i < 30; ++i) frame();
+    shot ("s_range60_16s");
+    d[0]->setSeconds (2.0f); d[0]->setRangeDb (36.0f);
+    for (int i = 0; i < 30; ++i) frame();
+    shot ("s_range36_2s");
+    setParam (p, ids::scBellGain, 22.0f); setParam (p, ids::scBellFreq, 5000.0f); setParam (p, ids::scLowCut, 120.0f);
+    e->openSidechain();
+    for (int i = 0; i < 40; ++i) frame();
+    std::vector<SidechainDisplay*> sc; findAll (*e, sc);
+    for (float y = 2.0f; y < 100.0f; y += 2.0f) for (float x = 380.0f; x < 480.0f; x += 4.0f) if (sc[0]->getMouseCursor() != juce::MouseCursor (juce::MouseCursor::DraggingHandCursor)) sc[0]->mouseMove (ev (*sc[0], { x, y }, { x, y }, false));
+    frame();
+    shot ("s_schover");
+    std::vector<double> st; 
+    for (int i = 0; i < 60; ++i) { frame(); juce::Image im (juce::Image::ARGB, sc[0]->getWidth() * 2, sc[0]->getHeight() * 2, true); const auto t0 = juce::Time::getMillisecondCounterHiRes(); { juce::Graphics g (im); g.addTransform (juce::AffineTransform::scale (2.0f)); sc[0]->paint (g); } st.push_back (juce::Time::getMillisecondCounterHiRes() - t0); }
+    std::sort (st.begin(), st.end()); std::cout << "SidechainDisplay median " << st[30] << "\n";
+    // silence
+    juce::AudioBuffer<float> z (p.getTotalNumInputChannels(), 800); juce::MidiBuffer mb;
+    for (int i = 0; i < 60; ++i) { z.clear(); p.processBlock (z, mb); e->stepFrame (1.0 / 60.0); }
+    shot ("s_silence");
+    return 0;
+}
+
 int main (int argc, char** argv)
 {
     juce::StringArray args (argv + 1, argc - 1);
+    if (args.contains ("--disp")) return dispCheck (args[args.indexOf ("--disp") + 1]);
     if (args.contains ("--usecases"))
         return runUseCaseVideos (argc, argv);
     if (args.contains ("--video"))

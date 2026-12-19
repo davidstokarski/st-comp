@@ -14,6 +14,14 @@ StCompEditor::StCompEditor (StCompProcessor& p)
                                 (juce::Component*) &panel, (juce::Component*) &footer })
         content.addAndMakeVisible (c);
 
+    for (int i = 0; i < 3; ++i)
+    {
+        tmpGlass.push_back (std::make_unique<st::FrostPane> (display, [this] (juce::Graphics& g, juce::Rectangle<int>) { paintBackground (g, { 0, -43, designWidth, designHeight }); }));
+        tmpGlass.back()->setBehindPainter ([this] (juce::Graphics& g) { display.paintScene (g); });
+        content.addAndMakeVisible (*tmpGlass.back());
+        tmpGlass.back()->toBehind (&knee);
+    }
+    panel.setVisible (false);
     panel.setBufferedToImage (true);
     footer.setBufferedToImage (true);
     header.setBufferedToImage (true);
@@ -116,10 +124,10 @@ void StCompEditor::placeSidechain()
 void StCompEditor::layout (juce::Rectangle<int>)
 {
     const auto all = getContent().getLocalBounds();
-    display.setBounds (0, displayY, designWidth - metersW, displayH);
-    meters.setBounds (designWidth - metersW + 4, displayY + 10, metersW - 16, displayH - 20);
-    const auto plot = display.getPlot().translated ((float) display.getX(), (float) display.getY());
-    knee.setBounds ((int) plot.getX() + 6, (int) plot.getBottom() - kneeSize - 10, kneeSize, kneeSize);
+    display.setBounds (0, 43, 960, 509);
+    meters.setBounds (944, 51, 88, 453);
+    knee.setBounds (22, 347, 154, 154);
+    for (int i = 0; i < 3; ++i) { auto& f = *tmpGlass[(size_t) i]; f.setRadius (i == 0 ? 12.8f : 16.0f); f.setGlassBounds (i == 0 ? juce::Rectangle<int> (22, 347, 154, 154) : juce::Rectangle<int> (i == 1 ? 16 : 576, 521, 448, 119)); }
     panel.setBounds (12, panelY, designWidth - 24, ControlPanel::height);
     footer.setBounds (all.withTop (designHeight - footerHeight));
     placeSidechain();

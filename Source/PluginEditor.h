@@ -32,6 +32,7 @@ private:
     st::Animated sidechainFade;
     std::unique_ptr<st::MultiView> multiView;
     std::unique_ptr<st::FrameClock> clock;
+    std::vector<std::unique_ptr<st::FrostPane>> tmpGlass;
     juce::Image backdrop;
     float backdropScale = 0.0f;
 
