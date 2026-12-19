@@ -15,7 +15,6 @@ CompStrip::CompStrip (StCompProcessor& p) : proc (p), reader (p.getEngine().hist
     {
         auto k = std::make_unique<st::Knob> (proc.param (id), &proc.undoManager, label);
         k->setSize (st::Knob::Size::small);
-        k->setLook (st::Knob::Look::arc);
         k->setColour (t.accent);
         addAndMakeVisible (*k);
         knobs.push_back (std::move (k));
@@ -67,26 +66,25 @@ void CompStrip::paint (juce::Graphics& g)
     const auto& t = st::Theme::get();
     g.setColour (t.bg1);
     g.fillRect (getLocalBounds());
-    {
-        const auto sa = styleArea.toFloat();
-        g.setGradientFill (juce::ColourGradient (t.displayGlow.withAlpha (0.45f), sa.getCentreX(), sa.getY() + sa.getHeight() * 0.3f,
-                                                 t.displayGlow.withAlpha (0.0f), sa.getRight() + 10.0f, sa.getBottom(), true));
-        g.fillRect (sa);
-    }
-    st::paint::fadedLine (g, { (float) styleArea.getRight() - 0.5f, 6.0f }, { (float) styleArea.getRight() - 0.5f, (float) getHeight() - 6.0f },
-                          juce::Colours::white.withAlpha (0.08f), 1.0f, 0.3f);
 
     const bool bypassed = proc.apvts.getRawParameterValue (ids::bypass)->load() > 0.5f;
-    st::icons::draw (g, st::icons::Icon::power, powerArea.toFloat().reduced (3.0f), bypassed ? t.warning : t.textDim.withAlpha (0.7f), 1.4f);
+    st::icons::draw (g, st::icons::Icon::power, powerArea.toFloat().reduced (3.0f), bypassed ? t.warning : t.silkInkQuiet, 1.4f);
 
     // style + live gain change
     const auto& info = getStyleInfo (proc.getStyle());
     auto sa = styleArea.toFloat().reduced (8.0f, 8.0f).withTrimmedTop (18.0f);
-    g.setFont (st::fonts::semibold (14.0f));
-    g.setColour (t.accent2);
-    g.drawText (juce::String (info.name) + juce::String (juce::CharPointer_UTF8 (" \xe2\x96\xbe")), sa.removeFromTop (20.0f), juce::Justification::centred, false);
-    g.setFont (st::fonts::medium (10.5f));
-    g.setColour (t.textDim);
+    {
+        const auto row = sa.removeFromTop (20.0f);
+        const auto font = st::fonts::semibold (14.0f);
+        const auto ink = t.accent.interpolatedWith (juce::Colours::white, 0.2f);
+        const float w = st::fonts::stringWidth (font, info.name), x = row.getCentreX() - 0.5f * (w + 13.0f);
+        g.setFont (font);
+        g.setColour (ink);
+        g.drawText (info.name, row.withX (x).withWidth (w + 4.0f), juce::Justification::centredLeft, false);
+        st::paint::menuArrow (g, { x + w + 9.5f, row.getCentreY() }, ink, 7.0f);
+    }
+    g.setFont (st::fonts::medium (11.0f));
+    g.setColour (t.textFaint);
     g.drawText (info.family == Family::vintage ? "Vintage" : "Modern", sa.removeFromTop (14.0f), juce::Justification::centred, false);
     if (sa.getHeight() >= 16.0f)
     {
@@ -95,32 +93,32 @@ void CompStrip::paint (juce::Graphics& g)
         g.drawText ((gr > 0.05f ? "+" : "") + st::params::formatDb (gr, 1, true, false), sa.removeFromTop (18.0f).translated (0.0f, 2.0f), juce::Justification::centred, false);
     }
 
-    // history: input (dark), output (light), gain change and the threshold
+    // history: the window's display in small, 3 seconds and 48 dB
     const auto h = historyArea.toFloat();
-    g.setColour (juce::Colours::black.withAlpha (0.3f));
-    g.fillRoundedRectangle (h, 5.0f);
-    constexpr float range = 48.0f;
-    auto yOf = [&] (float db) { return juce::jmap (juce::jlimit (-range, 0.0f, db), -range, 0.0f, h.getBottom() - 3.0f, h.getY() + 3.0f); };
-    const double fpp = 3.0 * reader.getFrameRate() / (double) juce::jmax (1.0f, h.getWidth());   // 3 seconds
-    st::HistoryPaths paths;
-    paths.build (reader, scroll.getPosition(), h.getX() - 2.0f, h.getRight(), fpp, yOf,
-                 [&] (float grDb) { return juce::jmap (juce::jlimit (0.0f, range, std::abs (grDb)), 0.0f, range, h.getY() + 3.0f, h.getBottom() - 3.0f); },
-                 h.getBottom(), h.getY());
-    g.saveState();
-    g.reduceClipRegion (historyArea);
-    g.setColour (t.textFaint.withAlpha (0.3f));
-    g.fillPath (paths.inFill);
-    g.setColour (t.textDim.withAlpha (0.28f));
-    g.fillPath (paths.outFill);
-    g.setColour (t.text.withAlpha (0.45f));
-    g.strokePath (paths.outLine, juce::PathStrokeType (0.9f));
-    g.setColour (proc.isUpward() ? style::upColour() : style::grColour());
-    g.strokePath (paths.grLine, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    const float ty = yOf (proc.apvts.getRawParameterValue (ids::threshold)->load());
-    const float dashes[] = { 3.0f, 3.0f };
-    g.setColour (t.accent.withAlpha (0.6f));
-    g.drawDashedLine ({ h.getX() + 4.0f, ty, h.getRight() - 4.0f, ty }, dashes, 2, 1.0f);
-    g.restoreState();
+    HistoryRaster::Layout l;
+    l.area = h;
+    l.rangeDb = 48.0f;
+    l.zeroY = h.getY() + 4.0f;
+    l.pxPerDb = (h.getHeight() - 8.0f) / l.rangeDb;
+    l.threadFloor = h.getBottom();
+    l.fadeFrom = h.getY() + h.getHeight() * 0.6f;
+    l.fadeTo = h.getBottom();
+    l.bodyTop = h.getY();
+    l.bodyBottom = h.getBottom();
+    l.gainDepth = h.getHeight() * 0.3f;
+    l.leftFade = h.getWidth() * 0.12f;
+    l.rightFade = h.getWidth() * 0.06f;
+    l.unit = 0.7f;
+    l.columnPx = 2.0f;
+    l.outputThreads = 3;
+    l.gainThreads = 4;
+    l.gridStepDb = 12.0f;
+    l.gain = proc.isUpward() ? style::upColour() : style::grColour();
+    raster.set (reader, scroll.getPosition(), 3.0 * reader.getFrameRate() / (double) juce::jmax (1.0f, h.getWidth()), l);
+    raster.draw (g, *this);
+
+    const float ty = l.zeroY + l.pxPerDb * juce::jlimit (0.0f, l.rangeDb, -proc.apvts.getRawParameterValue (ids::threshold)->load());
+    st::paint::fadedLine (g, { h.getX(), ty }, { h.getRight(), ty }, t.accent.withAlpha (0.8f), 1.1f, 0.12f);
 }
 
 void CompStrip::mouseMove (const juce::MouseEvent& e)
