@@ -26,6 +26,8 @@ private:
     StCompProcessor& proc;
     stcomp::LevelDisplay display;
     st::FrostPane kneeGlass, leftGlass, rightGlass;   // the display shows through them, blurred
+    double glassAge = 0.0;
+    uint32_t glassFrame = 0;                         // history frame the two panels' glass shows
     stcomp::MeterView meters;
     stcomp::KneeView knee;
     stcomp::ControlPanel panel;

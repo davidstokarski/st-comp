@@ -20,7 +20,11 @@ StCompEditor::StCompEditor (StCompProcessor& p)
     for (auto* glass : { &kneeGlass, &leftGlass, &rightGlass })
         glass->setBehindPainter ([this] (juce::Graphics& g) { display.paintScene (g); });   // without line, chip and numbers
     kneeGlass.setRadius (12.8f);
-    for (auto* glass : { &leftGlass, &rightGlass }) glass->setRadius (ControlPanel::glassRadius);
+    for (auto* glass : { &leftGlass, &rightGlass })
+    {
+        glass->setRadius (ControlPanel::glassRadius);
+        glass->setBufferedToImage (true);   // only the faint foot of the display is behind it: see onFrame
+    }
     footer.setBufferedToImage (true);
     header.setBufferedToImage (true);
     header.toFront (false);
@@ -57,6 +61,16 @@ void StCompEditor::onFrame (double dt)
     knee.tick (dt);
     meters.tick (dt);
     panel.tick (dt);
+
+    // the panels' blur follows the moving display 20 times a second, and rests when the display does
+    glassAge += dt;
+    if (const auto frame = proc.getEngine().history.getWritten(); glassAge >= 0.05 && frame != glassFrame)
+    {
+        glassAge = 0.0;
+        glassFrame = frame;
+        leftGlass.repaint();
+        rightGlass.repaint();
+    }
     if (sidechain != nullptr)
     {
         sidechain->tick (dt);
@@ -70,6 +84,8 @@ void StCompEditor::setDisplay (float rangeDb, float seconds)
     proc.uiState.setProperty ("displaySeconds", seconds, nullptr);
     display.setRangeDb (rangeDb);
     display.setSeconds (seconds);
+    leftGlass.repaint();
+    rightGlass.repaint();
     footer.setDisplay (rangeDb, seconds);
 }
 
