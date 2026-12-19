@@ -6,6 +6,7 @@
 #include "ui/Strip.h"
 #include "ui/Display.h"
 #include <st_shell/testing/st_test_app.h>
+#include <st_shell/testing/st_gestures.h>
 #if JUCE_MAC
  #include <AudioToolbox/AudioToolbox.h>
 #endif
@@ -653,6 +654,12 @@ static void testEditorAndMultiView()
     auto* e = dynamic_cast<StCompEditor*> (ed.get());
     check (e->getControlPanel().getNumKnobs() == 12, "control panel: twelve knobs");
     {
+        // double-click types, Cmd-click resets, on every control that holds a number
+        {
+            const int tried = st::testing::checkGestures (*ed, [] (bool ok, const juce::String& what) { if (! ok) check (false, what); });
+            check (tried > 9, "gestures: " + juce::String (tried) + " knobs and values type on double-click and reset on Cmd-click");
+        }
+
         // the threshold handle has the knobs' gestures: Cmd / Ctrl-click resets, double-click types on the centre dial
         auto& d = e->getLevelDisplay();
         auto& threshold = vocal->param (ids::threshold);
