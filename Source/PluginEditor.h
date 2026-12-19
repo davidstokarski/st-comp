@@ -10,7 +10,7 @@ public:
     ~StCompEditor() override;
 
     static constexpr int designWidth = 1040, designHeight = 690;
-    static constexpr int displayY = 44, displayH = 456, metersW = 96, panelY = 504, footerHeight = 40, kneeSize = 164;
+    static constexpr int displayY = 43, displayW = 960, displayH = 509, panelY = 450, footerHeight = 40, kneeSize = 154;
 
     void openMultiView() { if (multiView == nullptr) toggleMultiView(); }
     st::MultiView* getMultiView() noexcept { return multiView.get(); }
@@ -24,6 +24,7 @@ public:
 private:
     StCompProcessor& proc;
     stcomp::LevelDisplay display;
+    st::FrostPane kneeGlass, leftGlass, rightGlass;   // the display shows through them, blurred
     stcomp::MeterView meters;
     stcomp::KneeView knee;
     stcomp::ControlPanel panel;
@@ -37,6 +38,7 @@ private:
 
     void layout (juce::Rectangle<int> body) override;
     void paintBackground (juce::Graphics&, juce::Rectangle<int> area) override;
+    std::function<void (juce::Graphics&, juce::Rectangle<int>)> backdropBehind();
     void toggleMultiView();
     void toggleSidechain();
     void closeSidechain();

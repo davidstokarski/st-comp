@@ -13,23 +13,183 @@ BarButton::BarButton (const juce::String& text, const juce::String& tooltip) : j
 void BarButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
 {
     const auto& t = st::Theme::get();
-    auto r = getLocalBounds().toFloat().reduced (1.5f);
+    const auto r = getLocalBounds().toFloat().reduced (0.5f);
     const bool lit = isLit && isLit();
-    st::paint::greyButton (g, r, 5.0f, highlighted, down, false);
-    auto text = r;
+    st::paint::liftedTab (g, r, 6.4f, highlighted || down, lit ? t.accent : juce::Colour());
     if (lit)
     {
-        // small indicator light at the left
-        const auto led = juce::Rectangle<float> (5.0f, 5.0f).withCentre ({ r.getX() + 11.0f, r.getCentreY() });
-        g.setColour (t.accent.withAlpha (0.35f));
-        g.fillEllipse (led.expanded (2.5f));
-        g.setColour (t.accent2);
-        g.fillEllipse (led);
-        text.removeFromLeft (10.0f);
+        g.setColour (t.accent);
+        g.fillEllipse (juce::Rectangle<float> (4.8f, 4.8f).withCentre ({ r.getX() + 11.2f, r.getCentreY() }));
     }
-    g.setFont (st::fonts::medium (12.5f));
-    g.setColour (lit ? t.accent2 : t.text.withAlpha (highlighted ? 1.0f : 0.88f));
-    g.drawText (getButtonText(), text, juce::Justification::centred, false);
+    g.setFont (st::fonts::semibold (12.4f));
+    g.setColour (lit ? t.accent.interpolatedWith (juce::Colours::white, 0.45f) : highlighted ? t.text : t.silkInkQuiet);
+    g.drawText (getButtonText(), r.translated (lit ? 4.8f : 0.0f, 0.0f), juce::Justification::centred, false);
+}
+
+//==============================================================================
+PanelKnob::PanelKnob (juce::RangedAudioParameter& p, juce::UndoManager* um, const juce::String& label, float r)
+    : st::Knob (p, um, label), caption (label), radius (r)
+{
+}
+
+void PanelKnob::place (float centreX, float centreY, int width)
+{
+    const int top = (int) std::floor (centreY - radius - 3.0f), x = juce::roundToInt (centreX - (float) width * 0.5f);
+    centre = { centreX - (float) x, centreY - (float) top };
+    setBounds (x, top, width, juce::roundToInt (centre.y + captionDrop + (float) captionHeight * 0.5f));
+    repaint();
+}
+
+void PanelKnob::paint (juce::Graphics& g)
+{
+    const auto& t = st::Theme::get();
+    const bool hot = isShowingValue();
+    style::paintKnobFace (g, centre, radius, hot ? 0.045f : 0.0f);
+
+    const float r = radius - 4.0f, angle = style::knobAngle (getNormalised());
+    g.setColour (t.accent);
+    if (fromCentre && std::abs (angle) < 0.01f)
+    {
+        juce::Path mark;
+        style::addRadial (mark, centre, 0.0f, radius - 5.2f, radius - 2.8f);
+        g.strokePath (mark, juce::PathStrokeType (2.24f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+    else
+        style::strokeArc (g, centre, r, fromCentre ? 0.0f : -style::knobTravel, angle, 2.24f);
+
+    g.setColour (hot ? t.text : t.silkInk);
+    style::textOn (g, hot ? getParameter().getCurrentValueAsText() : caption, st::fonts::semibold (12.4f), centre.x, centre.y + captionDrop + 3.6f);
+}
+
+//==============================================================================
+ThresholdDial::ThresholdDial (StCompProcessor& p)
+    : st::Knob (p.param (ids::threshold), &p.undoManager, "Threshold"), proc (p), live (p.getEngine().history)
+{
+}
+
+bool ThresholdDial::hitTest (int x, int y)
+{
+    return middle().getDistanceFrom ({ (float) x, (float) y }) <= outerRadius;
+}
+
+void ThresholdDial::childBoundsChanged (juce::Component* child)
+{
+    // the text field for typing a value opens over the number (st::Knob puts it at the bottom edge)
+    const auto place = juce::Rectangle<int> (84, 26).withCentre ({ size / 2, juce::roundToInt (centreY - 3.0f) });
+    if (child != nullptr && child->getBounds() != place) child->setBounds (place);
+}
+
+void ThresholdDial::addTick (juce::Path& p, int i) const
+{
+    style::addRadial (p, middle(), style::knobAngle ((float) i / (float) (numTicks - 1)), 57.6f, i % 12 == 0 ? 68.0f : 64.0f);
+}
+
+juce::Rectangle<int> ThresholdDial::tickArea (int first, int last) const
+{
+    juce::Path p;
+    for (int i = juce::jmax (0, first); i <= juce::jmin (numTicks - 1, last); ++i) addTick (p, i);
+    return p.getBounds().expanded (2.0f).getSmallestIntegerContainer();
+}
+
+void ThresholdDial::tick (double dt)
+{
+    live.update (dt, 0.12f);
+    const float db = live.grDb;
+    if (const bool up = proc.isUpward(); up != upward)
+    {
+        upward = up;
+        sinceText = 1.0;
+        repaint();
+    }
+
+    // tick i lights at i / 72 of the scale; none at rest
+    const float scaled = juce::jlimit (0.0f, 1.0f, std::abs (db) / fullScaleDb) * (float) (numTicks - 1);
+    const float now = std::abs (db) < 0.02f ? 0.0f : juce::jmin ((float) numTicks, scaled + juce::jmin (1.0f, scaled));
+    if (std::abs (now - lit) > 0.04f || (now <= 0.0f && lit > 0.0f))
+    {
+        repaint (tickArea ((int) std::floor (juce::jmin (lit, now)), (int) std::ceil (juce::jmax (lit, now))));
+        lit = now;
+    }
+
+    // the number changes 12 times a second at most, so it can be read
+    sinceText += dt;
+    if (sinceText < 1.0 / 12.0) return;
+    const auto text = (upward ? "Gain " : "GR ") + juce::String (std::abs (db), 1);
+    if (text == liveText) return;
+    sinceText = 0.0;
+    liveText = text;
+    repaint (juce::Rectangle<int> (80, 20).withCentre ({ size / 2, juce::roundToInt (centreY + 50.8f) }));
+}
+
+void ThresholdDial::renderBase (float scale)
+{
+    baseScale = scale;
+    const int px = juce::roundToInt ((float) size * scale);
+    base = juce::Image (juce::Image::ARGB, px, px, true);
+    juce::Graphics g (base);
+    g.addTransform (juce::AffineTransform::scale (scale));
+
+    const auto c = middle();
+    const auto disc = juce::Rectangle<float> (2.0f * outerRadius, 2.0f * outerRadius).withCentre (c);
+    juce::Path outline;
+    outline.addEllipse (disc);
+    juce::DropShadow (juce::Colours::black.withAlpha (0.6f), juce::roundToInt (22.0f), { 0, 8 }).drawForPath (g, outline);
+    g.setColour (style::dialWell());
+    g.fillEllipse (disc);
+    g.setColour (juce::Colours::white.withAlpha (0.14f));
+    g.drawEllipse (disc, 0.8f);
+
+    juce::Path ticks;
+    for (int i = 0; i < numTicks; ++i) addTick (ticks, i);
+    g.setColour (style::dialTick());
+    g.strokePath (ticks, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    style::paintKnobFace (g, c, 52.8f);
+}
+
+void ThresholdDial::paint (juce::Graphics& g)
+{
+    const auto& t = st::Theme::get();
+    const float scale = juce::jmax (1.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+    if (base.isNull() || std::abs (scale - baseScale) > 0.01f) renderBase (scale);
+    g.drawImage (base, getLocalBounds().toFloat());
+
+    const auto c = middle();
+    const juce::PathStrokeType tickStroke (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+    const auto gainColour = upward ? style::upColour() : style::grColour();
+    if (const int whole = (int) lit; lit > 0.0f)
+    {
+        juce::Path on, next;
+        for (int i = 0; i < whole; ++i) addTick (on, i);
+        g.setColour (gainColour);
+        g.strokePath (on, tickStroke);
+        if (whole < numTicks)
+        {
+            addTick (next, whole);
+            g.setColour (gainColour.withAlpha (lit - (float) whole));
+            g.strokePath (next, tickStroke);
+        }
+    }
+
+    if (isShowingValue())
+    {
+        g.setColour (juce::Colours::white.withAlpha (0.03f));
+        g.fillEllipse (juce::Rectangle<float> (104.0f, 104.0f).withCentre (c));
+    }
+    const float angle = style::knobAngle (getNormalised());
+    g.setColour (t.accent);
+    style::strokeArc (g, c, 45.6f, -style::knobTravel, angle, 3.52f);
+    juce::Path mark;
+    style::addRadial (mark, c, angle, 41.6f, 49.6f);
+    g.setColour (t.silkMark);
+    g.strokePath (mark, juce::PathStrokeType (2.08f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+    const auto text = getParameter().getCurrentValueAsText();
+    g.setColour (t.text);
+    style::textOn (g, text.upToFirstOccurrenceOf (" ", false, false), st::fonts::semibold (28.1f), c.x, c.y + 4.8f);
+    g.setColour (t.textDim);
+    style::textOn (g, "dB", st::fonts::medium (11.6f), c.x, c.y + 20.0f);
+    g.setColour (gainColour);
+    style::textOn (g, liveText, st::fonts::semibold (11.6f), c.x, c.y + 54.4f);
 }
 
 //==============================================================================
@@ -37,21 +197,28 @@ ControlPanel::ControlPanel (StCompProcessor& p) : proc (p)
 {
     const auto& t = st::Theme::get();
     auto* um = &proc.undoManager;
-    using S = st::Knob::Size;
-    using L = st::Knob::Look;
+    constexpr float small = 19.2f, medium = 21.6f;
 
-    knob (ids::threshold, "Threshold", S::large, L::ringed, "Level where compression starts (also draggable in the display)");
-    knob (ids::ratio, "Ratio", S::medium, L::classic, "How hard levels past the threshold are pushed back (Upward: how far quiet parts come up)");
-    knob (ids::knee, "Knee", S::medium, L::classic, "Width of the soft transition around the threshold");
-    knob (ids::range, "Range", S::medium, L::classic, "Most gain change the compressor may apply");
-    knob (ids::attack, "Attack", S::medium, L::classic, "How fast gain reduction starts. Longer lets more of each transient through.");
-    knob (ids::release, "Release", S::medium, L::classic, "How fast gain reduction recovers");
-    knob (ids::hold, "Hold", S::medium, L::classic, "How long gain reduction waits before it starts to release");
-    knob (ids::lookahead, "Lookahead", S::medium, L::classic, "Delays the audio so the detector sees peaks coming (adds latency)");
-    knob (ids::drive, "Drive", S::medium, L::ringed, "Saturation after compression (pick the character above)");
-    knob (ids::mix, "Mix", S::medium, L::classic, "Parallel compression: blend of dry and compressed signal (latency aligned)");
-    knob (ids::outputGain, "Output", S::medium, L::ringed, "Output gain (make-up)");
-    knob (ids::stereoLink, "Link", S::small, L::classic, "Stereo link: 100% = one gain for both channels");
+    addAndMakeVisible (left);
+    addAndMakeVisible (right);
+    {
+        auto d = std::make_unique<ThresholdDial> (proc);
+        dial = d.get();
+        dial->setTooltip ("Threshold: level where compression starts (also draggable in the display). The ring shows the live gain change.");
+        addAndMakeVisible (*dial);
+        knobs.push_back (std::move (d));
+    }
+    knob (left, ids::ratio, "Ratio", small, "How hard levels past the threshold are pushed back (Upward: how far quiet parts come up)");
+    knob (left, ids::knee, "Knee", small, "Width of the soft transition around the threshold");
+    knob (left, ids::range, "Range", small, "Most gain change the compressor may apply");
+    knob (left, ids::attack, "Attack", small, "How fast gain reduction starts. Longer lets more of each transient through.");
+    knob (left, ids::release, "Release", small, "How fast gain reduction recovers");
+    knob (left, ids::hold, "Hold", small, "How long gain reduction waits before it starts to release");
+    knob (left, ids::lookahead, "Lookahead", small, "Delays the audio so the detector sees peaks coming (adds latency)");
+    knob (right, ids::drive, "Drive", medium, "Saturation after compression (pick the character above)");
+    knob (right, ids::mix, "Mix", small, "Parallel compression: blend of dry and compressed signal (latency aligned)");
+    knob (right, ids::outputGain, "Output", medium, "Output gain (make-up)").setFromCentre (true);
+    knob (right, ids::stereoLink, "Link", small, "Stereo link: 100% = one gain for both channels");
 
     styleBox = std::make_unique<st::Dropdown> (proc.param (ids::style), um);
     styleBox->setGreyStyle (true);
@@ -78,22 +245,22 @@ ControlPanel::ControlPanel (StCompProcessor& p) : proc (p)
     };
     sidechain.onClick = [this] { if (onSidechain) onSidechain(); };
 
-    for (juce::Component* c : { (juce::Component*) styleBox.get(), (juce::Component*) character.get(), (juce::Component*) autoRelease.get(),
-                                (juce::Component*) autoGain.get(), (juce::Component*) &sidechain })
-        addAndMakeVisible (c);
+    setInterceptsMouseClicks (false, true);   // between and above the panels the display gets the mouse
+    left.addAndMakeVisible (*styleBox);
+    left.addAndMakeVisible (*autoRelease);
+    for (juce::Component* c : { (juce::Component*) character.get(), (juce::Component*) autoGain.get(), (juce::Component*) &sidechain })
+        right.addAndMakeVisible (c);
     startTimerHz (10);
 }
 
-st::Knob& ControlPanel::knob (const juce::String& id, const char* label, st::Knob::Size size, st::Knob::Look look, const char* tip)
+PanelKnob& ControlPanel::knob (Side& side, const juce::String& id, const char* label, float radius, const char* tip)
 {
-    auto k = std::make_unique<st::Knob> (proc.param (id), &proc.undoManager, label);
-    k->setSize (size);
-    k->setLook (look);
-    k->setColour (st::Theme::get().accent);
-    k->setTooltip (tip);
-    addAndMakeVisible (*k);
+    auto k = std::make_unique<PanelKnob> (proc.param (id), &proc.undoManager, label, radius);
+    auto& ref = *k;
+    ref.setTooltip (tip);
+    side.addAndMakeVisible (ref);
     knobs.push_back (std::move (k));
-    return *knobs.back();
+    return ref;
 }
 
 st::Knob* ControlPanel::getKnob (const juce::String& id) const
@@ -120,51 +287,37 @@ void ControlPanel::timerCallback()
 
 void ControlPanel::resized()
 {
-    const int w = getWidth();
-    box = juce::Rectangle<float> (6.0f, 22.0f, (float) w - 12.0f, 66.0f);
-    dividers.clear();
+    dial->setBounds ((getWidth() - ThresholdDial::size) / 2, 0, ThresholdDial::size, ThresholdDial::size);
+    left.setBounds (getGlassBounds (0));
+    right.setBounds (getGlassBounds (1));
 
-    const int ky = 38, kw = 68, kh = 76;
-    auto at = [this] (const juce::String& id) { return getKnob (id); };
-    int x = 16;
-    at (ids::threshold)->setBounds (x, 4, 112, 132);   x += 116;
-    const int styleX = x;
-    at (ids::ratio)->setBounds (x, ky, kw, kh);        x += kw;
-    at (ids::knee)->setBounds (x, ky, kw, kh);         x += kw;
-    at (ids::range)->setBounds (x, ky, kw, kh);        x += kw;
-    styleBox->setBounds (styleX + 6, 10, x - styleX - 12, 23);
-    x += 10;
-    dividers.push_back ((float) x - 5.0f);
-    at (ids::attack)->setBounds (x, ky, kw, kh);       x += kw;
-    at (ids::release)->setBounds (x, ky, kw, kh);
-    autoRelease->setBounds (x + kw / 2 - 26, 10, 52, 23);
-    x += kw;
-    at (ids::hold)->setBounds (x, ky, kw, kh);         x += kw;
-    at (ids::lookahead)->setBounds (x, ky, kw + 16, kh); x += kw + 16 + 10;   // the longest caption
-    dividers.push_back ((float) x - 5.0f);
-    at (ids::drive)->setBounds (x, 36, 86, 96);
-    character->setBounds (x + 43 - 60, 10, 120, 23);
-    x += 86;
-    at (ids::mix)->setBounds (x, ky, kw, kh);          x += kw;
-    at (ids::outputGain)->setBounds (x, 36, 86, 96);
-    autoGain->setBounds (x + 43 - 40, 10, 80, 23);
-    x += 86 + 10;
-    dividers.push_back ((float) x - 5.0f);
-    at (ids::stereoLink)->setBounds (x + 14, 44, 64, 68);
-    sidechain.setBounds (x, 10, 92, 23);
-    x += 92;
+    auto at = [this] (const juce::String& id, float x, int width = 53) { static_cast<PanelKnob*> (getKnob (id))->place (x, 65.4f, width); };
+    constexpr int tabY = 10, tabH = 22;
 
-    // centre the row in the bar
-    const int shift = juce::jmax (0, (w - (x + 16)) / 2);
-    for (auto* c : getChildren()) c->setTopLeftPosition (c->getX() + shift, c->getY());
-    for (auto& d : dividers) d += (float) shift;
+    styleBox->setBounds (13, tabY, 146, tabH);
+    at (ids::ratio, 32.0f);
+    at (ids::knee, 85.6f);
+    at (ids::range, 139.2f);
+    left.divider = 169.6f;
+    autoRelease->setBounds (232, tabY, 45, tabH);
+    at (ids::attack, 200.0f);
+    at (ids::release, 254.4f);
+    at (ids::hold, 308.8f);
+    at (ids::lookahead, 368.0f, 64);
+
+    character->setBounds (57, tabY, 91, tabH);
+    at (ids::drive, 75.2f, 64);
+    at (ids::mix, 152.0f, 64);
+    autoGain->setBounds (190, tabY, 74, tabH);
+    at (ids::outputGain, 227.2f, 64);
+    right.divider = 289.6f;
+    sidechain.setBounds (317, tabY, 97, tabH);
+    at (ids::stereoLink, 365.6f, 64);
 }
 
-void ControlPanel::paint (juce::Graphics& g)
+void ControlPanel::Side::paint (juce::Graphics& g)
 {
-    style::paintGlass (g, box, 8.0f);
-    for (float x : dividers)
-        st::paint::fadedLine (g, { x, box.getY() + 8.0f }, { x, box.getBottom() + 36.0f }, juce::Colours::white.withAlpha (0.08f), 1.0f, 0.35f);
+    st::paint::fadedLine (g, { divider, 19.0f }, { divider, 99.0f }, juce::Colours::white.withAlpha (0.10f), 0.8f, 0.2f);
 }
 
 //==============================================================================
@@ -172,7 +325,7 @@ FooterBar::FooterBar (StCompProcessor& p)
     : quality (p.param (ids::quality), &p.undoManager),
       channels (p.param (ids::channelMode), &p.undoManager),
       input (p.param (ids::inputGain), &p.undoManager, "In"),
-      bypass (p.param (ids::bypass), &p.undoManager, "Bypass", st::Theme::get().warning)
+      bypass (p.param (ids::bypass), &p.undoManager, "Bypass", st::Theme::get().accent)
 {
     quality.setFlatStyle (true);
     quality.setCaption ("Oversampling");
@@ -226,47 +379,50 @@ void FooterBar::refreshText()
     repaint();
 }
 
+static constexpr float footerDividers[] = { 177.6f, 342.4f, 481.6f, 928.0f };
+
 void FooterBar::paint (juce::Graphics& g)
 {
-    auto r = getLocalBounds().toFloat();
-    style::paintTray (g, r);
-    for (float x : dividers)
-        st::paint::fadedLine (g, { x + 0.5f, r.getY() + 8.0f }, { x + 0.5f, r.getBottom() - 8.0f }, juce::Colours::white.withAlpha (0.10f), 1.0f, 0.5f);
+    for (float x : footerDividers)
+        st::paint::fadedLine (g, { x, 10.0f }, { x, 31.0f }, juce::Colours::white.withAlpha (0.09f), 0.8f, 0.2f);
 }
 
 void FooterBar::resized()
 {
-    auto r = getLocalBounds().reduced (28, 0);
-    dividers.clear();
-    auto divide = [this, &r] { dividers.push_back ((float) r.getX() + 10.0f); r.removeFromLeft (20); };
-    quality.setBounds (r.removeFromLeft (150));
-    divide();
-    channels.setBounds (r.removeFromLeft (150));
-    divide();
-    range.setBounds (r.removeFromLeft (110));
-    divide();
-    speed.setBounds (r.removeFromLeft (90));
+    const int h = getHeight() - 1;
+    quality.setBounds (17, 1, 158, h);
+    channels.setBounds (181, 1, 160, h);
+    range.setBounds (346, 1, 135, h);
+    speed.setBounds (485, 1, 108, h);
+    input.setBounds (793, 1, 130, h);
+    bypass.setBounds (934, 1, 110, h);
+}
 
-    bypass.setBounds (r.removeFromRight (84));
-    r.removeFromRight (8);
-    dividers.push_back ((float) r.getRight() - 4.0f);
-    r.removeFromRight (16);
-    input.setBounds (r.removeFromRight (110));
+void FooterBar::BypassChip::paint (juce::Graphics& g)
+{
+    const auto& t = st::Theme::get();
+    const auto font = st::fonts::semibold (14.0f);
+    const float w = st::fonts::stringWidth (font, "Bypass"), x = (float) getWidth() * 0.5f, y = (float) getHeight() * 0.5f;
+    if (isOn())
+    {
+        g.setColour (t.accent);
+        g.fillEllipse (juce::Rectangle<float> (4.8f, 4.8f).withCentre ({ x - w * 0.5f - 9.0f, y + 0.3f }));
+    }
+    g.setColour (isOn() ? t.accent.interpolatedWith (juce::Colours::white, 0.45f) : isMouseOver() ? t.text : t.silkInkQuiet);
+    style::textOn (g, "Bypass", font, x, y + 4.2f);
 }
 
 //==============================================================================
 SidechainPopover::SidechainPopover (StCompProcessor& p)
     : st::Popover ("Side Chain", "what the detector hears"), proc (p), display (p),
       external (p.param (ids::scExternal), &p.undoManager, "External", st::Theme::get().accent2),
-      listen (p.param (ids::scListen), &p.undoManager, "Listen", st::Theme::get().warning)
+      listen (p.param (ids::scListen), &p.undoManager, "Listen", st::Theme::get().accent2)
 {
     addAndMakeVisible (display);
     auto make = [this] (const juce::String& id, const char* label, const char* tip)
     {
-        auto k = std::make_unique<st::Knob> (proc.param (id), &proc.undoManager, label);
-        k->setSize (st::Knob::Size::small);
-        k->setLook (st::Knob::Look::classic);
-        k->setColour (st::Theme::get().accent);
+        auto k = std::make_unique<PanelKnob> (proc.param (id), &proc.undoManager, label, 19.2f);
+        k->setFromCentre (id == ids::scGain || id == ids::scBellGain);
         k->setTooltip (tip);
         addAndMakeVisible (*k);
         knobs.push_back (std::move (k));
@@ -297,9 +453,8 @@ void SidechainPopover::layoutContent (juce::Rectangle<int> c)
     listen.setBounds (chips.removeFromTop (26).reduced (2, 0));
     c.removeFromRight (10);
     const int kw = c.getWidth() / (int) knobs.size();
-    for (auto& k : knobs) k->setBounds (c.removeFromLeft (kw).withHeight (juce::jmin (70, c.getHeight())));
+    for (size_t i = 0; i < knobs.size(); ++i)
+        knobs[i]->place ((float) c.getX() + (float) kw * ((float) i + 0.5f), (float) c.getY() + 22.0f, kw);
 }
-
-void SidechainPopover::paintContent (juce::Graphics&) {}
 
 } // namespace stcomp

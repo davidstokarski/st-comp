@@ -4,17 +4,21 @@ using namespace stcomp;
 
 StCompEditor::StCompEditor (StCompProcessor& p)
     : EditorBase (p, designWidth, designHeight),
-      proc (p), display (p), meters (p), knee (p), panel (p), footer (p)
+      proc (p), display (p),
+      kneeGlass (display, backdropBehind()), leftGlass (display, backdropBehind()), rightGlass (display, backdropBehind()),
+      meters (p), knee (p), panel (p), footer (p)
 {
     header.setProductName ("Comp");
+    header.setLogoColour (st::Theme::get().silkMark);
     header.setMultiViewCallback ([this] { toggleMultiView(); });
 
     auto& content = getContent();
-    for (juce::Component* c : { (juce::Component*) &display, (juce::Component*) &meters, (juce::Component*) &knee,
-                                (juce::Component*) &panel, (juce::Component*) &footer })
+    for (juce::Component* c : { (juce::Component*) &display, (juce::Component*) &kneeGlass, (juce::Component*) &leftGlass,
+                                (juce::Component*) &rightGlass, (juce::Component*) &meters, (juce::Component*) &knee, (juce::Component*) &panel, (juce::Component*) &footer })
         content.addAndMakeVisible (c);
 
-    panel.setBufferedToImage (true);
+    kneeGlass.setRadius (12.8f);
+    for (auto* glass : { &leftGlass, &rightGlass }) glass->setRadius (ControlPanel::glassRadius);
     footer.setBufferedToImage (true);
     header.setBufferedToImage (true);
     header.toFront (false);
@@ -26,6 +30,15 @@ StCompEditor::StCompEditor (StCompProcessor& p)
     clock = std::make_unique<st::FrameClock> (display, [this] (double dt) { onFrame (dt); });
     relayout();
     if ((bool) proc.uiState.getProperty ("sidechainOpen", false)) toggleSidechain();
+}
+
+std::function<void (juce::Graphics&, juce::Rectangle<int>)> StCompEditor::backdropBehind()
+{
+    return [this] (juce::Graphics& g, juce::Rectangle<int>)
+    {
+        g.setOrigin (0, -displayY);   // the panes paint in the display's coordinates
+        paintBackground (g, { 0, 0, designWidth, designHeight });
+    };
 }
 
 StCompEditor::~StCompEditor()
@@ -40,6 +53,7 @@ void StCompEditor::onFrame (double dt)
     display.tick (dt);
     knee.tick (dt);
     meters.tick (dt);
+    panel.tick (dt);
     if (sidechain != nullptr)
     {
         sidechain->tick (dt);
@@ -103,12 +117,12 @@ void StCompEditor::toggleSidechain()
 void StCompEditor::placeSidechain()
 {
     if (sidechain == nullptr) return;
-    // the panel sits just above the control panel's glass bar, centred on the Side Chain button; fades + slides up
+    // above the glass and the centre dial, whose live ring stays in view; fades + slides up
     const auto size = st::Popover::totalSize (SidechainPopover::panelWidth, SidechainPopover::panelHeight);
-    const auto anchor = panel.getSidechainAnchor().translated (panel.getX(), panel.getY());
+    const auto anchor = panel.getSidechainAnchor() + panel.getPosition();
     const int m = st::Popover::margin;
-    const int x = juce::jlimit (-m + 8, designWidth - metersW - size.x + m, anchor.getCentreX() - size.x / 2);   // clear of the meters
-    const int y = panelY + 14 - size.y + m + juce::roundToInt ((1.0f - sidechainFade.current) * 10.0f);
+    const int x = juce::jlimit (-m + 8, meters.getX() - 24 - size.x + m, anchor.getCentreX() - size.x / 2);   // clear of the dB scale
+    const int y = panelY + 24 - size.y + m + juce::roundToInt ((1.0f - sidechainFade.current) * 10.0f);
     sidechain->setBounds (x, y, size.x, size.y);
     sidechain->setAlpha (sidechainFade.current);
 }
@@ -116,11 +130,13 @@ void StCompEditor::placeSidechain()
 void StCompEditor::layout (juce::Rectangle<int>)
 {
     const auto all = getContent().getLocalBounds();
-    display.setBounds (0, displayY, designWidth - metersW, displayH);
-    meters.setBounds (designWidth - metersW + 4, displayY + 10, metersW - 16, displayH - 20);
-    const auto plot = display.getPlot().translated ((float) display.getX(), (float) display.getY());
-    knee.setBounds ((int) plot.getX() + 6, (int) plot.getBottom() - kneeSize - 10, kneeSize, kneeSize);
-    panel.setBounds (12, panelY, designWidth - 24, ControlPanel::height);
+    display.setBounds (0, displayY, displayW, displayH);
+    meters.setBounds (944, 51, 88, 453);
+    kneeGlass.setGlassBounds ({ 22, 347, kneeSize, kneeSize });
+    knee.setBounds (kneeGlass.getGlassBounds());
+    panel.setBounds (0, panelY, designWidth, ControlPanel::height);
+    leftGlass.setGlassBounds (ControlPanel::getGlassBounds (0) + panel.getPosition());
+    rightGlass.setGlassBounds (ControlPanel::getGlassBounds (1) + panel.getPosition());
     footer.setBounds (all.withTop (designHeight - footerHeight));
     placeSidechain();
     if (multiView != nullptr) multiView->setBounds (all);
@@ -136,13 +152,22 @@ void StCompEditor::paintBackground (juce::Graphics& g, juce::Rectangle<int> area
         backdropScale = pixelScale;
         backdrop = juce::Image (juce::Image::RGB, juce::roundToInt ((float) full.getWidth() * pixelScale),
                                 juce::roundToInt ((float) full.getHeight() * pixelScale), false);
-        juce::Graphics bg (backdrop);
-        bg.addTransform (juce::AffineTransform::scale (pixelScale));
-        style::paintBackdrop (bg, full.toFloat());
-        // a faded divider left of the meters
-        const float mx = (float) (designWidth - metersW) + 0.5f;
-        st::paint::fadedLine (bg, { mx, (float) displayY + 16.0f }, { mx, (float) (displayY + displayH) - 16.0f },
-                              juce::Colours::white.withAlpha (0.05f), 1.0f, 0.2f);
+        {
+            juce::Graphics bg (backdrop);
+            bg.addTransform (juce::AffineTransform::scale (pixelScale));
+            style::paintBackdrop (bg, full.toFloat(), (float) headerHeight - 0.8f, (float) footerHeight);
+        }
+        // a trace of noise, so the long dark gradient shows no bands
+        juce::Random rng (0x5717);
+        juce::Image::BitmapData bd (backdrop, juce::Image::BitmapData::readWrite);
+        for (int y = 0; y < bd.height; ++y)
+            for (int x = 0; x < bd.width; ++x)
+            {
+                auto* p = bd.getPixelPointer (x, y);
+                const float n = rng.nextFloat() + rng.nextFloat() - 0.5f;
+                for (int c = 0; c < 3; ++c) p[c] = (juce::uint8) juce::jlimit (0, 255, (int) std::floor ((float) p[c] + n));
+            }
     }
+    g.setOpacity (1.0f);
     g.drawImage (backdrop, area.toFloat(), juce::RectanglePlacement::stretchToFit);
 }

@@ -9,13 +9,28 @@ namespace stcomp::style
     Called once from the processor constructor. */
 void applyTheme();
 
-/** The window backdrop: green-graphite haze at the top fading to near-black, soft light pools, vignette. */
-void paintBackdrop (juce::Graphics&, juce::Rectangle<float> area);
+/** The whole window behind everything: neutral graphite, lighter at the top, with the header and footer strips. */
+void paintBackdrop (juce::Graphics&, juce::Rectangle<float> window, float headerHeight, float footerHeight);
 
-/** Footer tray: dark, rounded top corners, faint green fade and a faded top edge light. */
+/** Face of a knob on glass: dark, with a thin outline that is open at the bottom. `lift` lightens it (hover, drag). */
+void paintKnobFace (juce::Graphics&, juce::Point<float> centre, float radius, float lift = 0.0f);
+
+/** Knob travel: -140..+140 degrees from 12 o'clock. */
+constexpr float knobTravel = 140.0f * juce::MathConstants<float>::pi / 180.0f;
+inline float knobAngle (float normalised) { return knobTravel * (2.0f * normalised - 1.0f); }
+/** An arc with round ends (angles from 12 o'clock); a dot when both ends meet. */
+void strokeArc (juce::Graphics&, juce::Point<float> centre, float radius, float from, float to, float width);
+/** A short radial mark with round ends. */
+void addRadial (juce::Path&, juce::Point<float> centre, float angle, float r0, float r1);
+
+/** Writes one line centred on x, standing on `baseline`. */
+void textOn (juce::Graphics&, const juce::String&, const juce::Font&, float centreX, float baseline);
+
+/** The darkest round surface (around the centre dial) and its unlit ticks. */
+juce::Colour dialWell();
+juce::Colour dialTick();
+
 void paintTray (juce::Graphics&, juce::Rectangle<float> area);
-
-/** Translucent glass box for floating panels (control panel, knee display), with a tapered top-edge light. */
 void paintGlass (juce::Graphics&, juce::Rectangle<float> box, float radius = 8.0f, float opacity = 1.0f);
 
 /** Gain-reduction colour (purple), upward gain colour (blue). */

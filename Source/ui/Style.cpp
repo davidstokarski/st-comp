@@ -35,30 +35,63 @@ void applyTheme()
 juce::Colour grColour() { return juce::Colour (0xffa873f2); }
 juce::Colour upColour() { return st::Theme::get().positive; }
 
-void paintBackdrop (juce::Graphics& g, juce::Rectangle<float> r)
+juce::Colour dialWell() { const auto& t = st::Theme::get(); return t.bg0.interpolatedWith (t.bg1, 0.25f); }
+juce::Colour dialTick() { const auto& t = st::Theme::get(); return t.silkTick.interpolatedWith (t.bg0, 0.15f); }
+
+void paintBackdrop (juce::Graphics& g, juce::Rectangle<float> r, float headerHeight, float footerHeight)
 {
     const auto& t = st::Theme::get();
-    juce::ColourGradient base (t.displayTop, r.getCentreX(), r.getY(), t.bg0, r.getCentreX(), r.getBottom(), false);
-    base.addColour (0.45, t.displayTop.interpolatedWith (t.bg0, 0.55f));
-    base.addColour (0.8, t.bg1.interpolatedWith (t.bg0, 0.5f));
+    const float top = r.getY() + headerHeight, bottom = r.getBottom() - footerHeight;
+    juce::ColourGradient base (t.displayTop, 0.0f, top, t.silkWell, 0.0f, bottom, false);
+    base.addColour (0.42, t.bg1);
+    base.addColour (0.75, t.bg0);
     g.setGradientFill (base);
     g.fillRect (r);
 
-    // light pools: a wide one over the top centre, softer ones low left and right
-    auto pool = [&] (juce::Point<float> c, float radius, juce::Colour col, float alpha)
-    {
-        juce::ColourGradient rg (col.withAlpha (alpha), c.x, c.y, col.withAlpha (0.0f), c.x + radius, c.y, true);
-        g.setGradientFill (rg);
-        g.fillRect (r);
-    };
-    pool ({ r.getCentreX(), r.getY() - r.getHeight() * 0.12f }, r.getWidth() * 0.6f, t.displayGlow, 0.42f);
-    pool ({ r.getX() + r.getWidth() * 0.1f, r.getY() + r.getHeight() * 0.78f }, r.getWidth() * 0.32f, t.displayGlow, 0.13f);
-    pool ({ r.getRight() - r.getWidth() * 0.08f, r.getY() + r.getHeight() * 0.36f }, r.getWidth() * 0.28f, t.displayGlow, 0.10f);
+    const auto strip = t.bg0.interpolatedWith (t.bg1, 0.7f);
+    g.setGradientFill (juce::ColourGradient (t.bg1.interpolatedWith (t.bg2, 0.4f), 0.0f, r.getY(), strip, 0.0f, top, false));
+    g.fillRect (r.withBottom (top));
+    g.setColour (juce::Colours::white.withAlpha (0.06f));
+    g.fillRect (r.getX(), top, r.getWidth(), 0.8f);
 
-    juce::ColourGradient vignette (juce::Colours::transparentBlack, r.getCentreX(), r.getY() + r.getHeight() * 0.42f,
-                                   juce::Colours::black.withAlpha (0.42f), r.getX() - r.getWidth() * 0.05f, r.getY() + r.getHeight() * 0.42f, true);
-    g.setGradientFill (vignette);
-    g.fillRect (r);
+    g.setColour (strip);
+    g.fillRect (r.withTop (bottom));
+    g.setColour (juce::Colours::white.withAlpha (0.07f));
+    g.fillRect (r.getX(), bottom, r.getWidth(), 0.8f);
+}
+
+void strokeArc (juce::Graphics& g, juce::Point<float> c, float radius, float from, float to, float width)
+{
+    if (to < from) std::swap (from, to);
+    to = juce::jmax (to, from + 0.35f / radius);
+    juce::Path p;
+    p.addCentredArc (c.x, c.y, radius, radius, 0.0f, from, to, true);
+    g.strokePath (p, juce::PathStrokeType (width, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+}
+
+void addRadial (juce::Path& p, juce::Point<float> c, float angle, float r0, float r1)
+{
+    p.startNewSubPath (c.getPointOnCircumference (r0, angle));
+    p.lineTo (c.getPointOnCircumference (r1, angle));
+}
+
+void paintKnobFace (juce::Graphics& g, juce::Point<float> c, float radius, float lift)
+{
+    const auto& t = st::Theme::get();
+    const auto light = juce::Colours::white.withAlpha (lift);
+    g.setGradientFill (juce::ColourGradient (t.silkFaceTop.withAlpha (0.96f).overlaidWith (light), c.x, c.y - radius,
+                                             t.silkFace.withAlpha (0.96f).overlaidWith (light), c.x, c.y + radius, false));
+    g.fillEllipse (juce::Rectangle<float> (2.0f * radius, 2.0f * radius).withCentre (c));
+    g.setColour (t.silkOutline);
+    strokeArc (g, c, radius, -knobTravel - 0.0175f, knobTravel + 0.0175f, 1.04f);
+}
+
+void textOn (juce::Graphics& g, const juce::String& text, const juce::Font& font, float centreX, float baseline)
+{
+    const float w = st::fonts::stringWidth (font, text);
+    juce::GlyphArrangement ga;
+    ga.addLineOfText (font, text, centreX - w * 0.5f, baseline);
+    ga.draw (g);
 }
 
 void paintTray (juce::Graphics& g, juce::Rectangle<float> r)
