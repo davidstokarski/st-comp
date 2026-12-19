@@ -478,7 +478,12 @@ namespace
 
 LevelDisplay::LevelDisplay (StCompProcessor& p) : proc (p), reader (p.getEngine().history, 4096, 260.0f)
 {
-    setTooltip ("Level history: input (soft body), output (line) and gain reduction (purple; upward gain in blue). Drag the threshold line.");
+    setTooltip ("Level history: input (soft body), output (line) and gain reduction (purple; upward gain in blue). Drag the threshold line; on its handle, double-click to type a value, "
+#if JUCE_MAC
+                "Cmd-click to reset.");
+#else
+                "Ctrl-click to reset.");
+#endif
 }
 
 void LevelDisplay::repaintPlot()
@@ -519,7 +524,7 @@ juce::Rectangle<float> LevelDisplay::handleBounds() const
 
 bool LevelDisplay::overThreshold (juce::Point<float> p) const
 {
-    if (handleBounds().expanded (6.0f, 5.0f).contains (p)) return true;
+    if (overHandle (p)) return true;
     return getPlot().expanded (0.0f, 5.0f).contains (p) && std::abs (p.y - dbToY (raw (proc, ids::threshold))) < 5.0f && ! chip.expanded (4.0f).contains (p);
 }
 
@@ -658,6 +663,16 @@ void LevelDisplay::mouseDown (const juce::MouseEvent& e)
 {
     if (chip.contains (e.position)) { showStyleMenu(); return; }
     if (! overThreshold (e.position)) return;
+    if (overHandle (e.position) && (e.mods.isCommandDown() || e.mods.isAltDown()))
+    {
+        // the knobs' reset
+        auto& p = proc.param (ids::threshold);
+        proc.undoManager.beginNewTransaction ("Threshold");
+        gesture (proc, ids::threshold, true);
+        p.setValueNotifyingHost (p.getDefaultValue());
+        gesture (proc, ids::threshold, false);
+        return;
+    }
     dragging = true;
     dragStartDb = raw (proc, ids::threshold);
     dragStartY = e.position.y;
@@ -683,11 +698,8 @@ void LevelDisplay::mouseUp (const juce::MouseEvent&)
 
 void LevelDisplay::mouseDoubleClick (const juce::MouseEvent& e)
 {
-    if (! handleBounds().expanded (6.0f, 5.0f).contains (e.position)) return;
-    auto& p = proc.param (ids::threshold);
-    p.beginChangeGesture();
-    p.setValueNotifyingHost (p.getDefaultValue());
-    p.endChangeGesture();
+    if (e.mods.isPopupMenu() || e.mods.isCommandDown() || e.mods.isAltDown() || ! overHandle (e.position)) return;
+    if (onTypeThreshold) onTypeThreshold();
 }
 
 void LevelDisplay::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)

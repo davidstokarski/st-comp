@@ -59,14 +59,15 @@ every style. The tests check this for every style.
 - Footer: **Oversampling** (off, 2x, 4x or 8x for the colour stage), **Channels** (Stereo, Mid/Side, Mid, Side, Left or
   Right), level display **Range** and **Time**, **In** gain, **Bypass**.
 - The knee display is a control too: drag sideways for threshold, up and down for ratio.
-- Gestures: double-click a knob to type a value, Cmd-click to reset, Shift to drag finely.
+- Gestures: double-click a knob or the threshold handle to type a value, Cmd-click (Ctrl-click on Windows) to reset,
+  Shift to drag finely.
 
 ![Side chain](docs/sidechain.png)
 
 ## Display
 
-- **Level history**: input as a dark fill, output as a light fill with a line, gain reduction as a red trace hanging
-  from the top (upward gain in blue), newest on the right. Click the style chip at the top left to change the style.
+- **Level history**: input as a soft grey fill, output as a clear line with fainter threads below it, gain reduction
+  as purple threads hanging from the top (upward gain in blue), newest on the right. Click the style chip at the top left to change the style.
 - **Knee**: the running style's transfer curve, with the live detector level riding it.
 - **Meters**: In, GR (or Gain for Upward) and Out, with peak hold.
 

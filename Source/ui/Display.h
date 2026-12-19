@@ -71,7 +71,7 @@ private:
 //==============================================================================
 /** The main display (level history), see HistoryRaster: input, output and gain change (reduction in purple, upward gain
     in blue) on one dB scale, newest at the right. The threshold is a line you drag (anywhere on it, or by its pill
-    handle). The running style is a chip at the top left; click it for the style menu.
+    handle); on the handle a double-click types a value and Cmd / Ctrl / Alt-click resets, like a knob. The running style is a chip at the top left; click it for the style menu.
 
     Its background is transparent, and it reaches below the plot, under the panels that float over it. */
 class LevelDisplay : public juce::Component, public juce::SettableTooltipClient
@@ -101,6 +101,11 @@ public:
     /** 0 dB (top) to -range (bottom), up to the live edge. */
     juce::Rectangle<float> getPlot() const;
     juce::Rectangle<float> getStyleChipBounds() const { return chip; }
+    /** The threshold's pill handle. */
+    juce::Rectangle<float> handleBounds() const;
+
+    /** Double-click on the handle: the owner opens a text field for the threshold (on the centre dial). */
+    std::function<void()> onTypeThreshold;
 
 private:
     StCompProcessor& proc;
@@ -120,7 +125,7 @@ private:
 
     float dbToY (float db) const;
     float gridStep() const noexcept { return rangeDb <= 30.0f ? 3.0f : (rangeDb <= 50.0f ? 6.0f : 12.0f); }
-    juce::Rectangle<float> handleBounds() const;
+    bool overHandle (juce::Point<float> p) const { return handleBounds().expanded (6.0f, 5.0f).contains (p); }
     bool overThreshold (juce::Point<float>) const;
     void showStyleMenu();
     void updateRaster();

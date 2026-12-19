@@ -652,6 +652,42 @@ static void testEditorAndMultiView()
     ed->setSize (StCompEditor::designWidth, StCompEditor::designHeight);
     auto* e = dynamic_cast<StCompEditor*> (ed.get());
     check (e->getControlPanel().getNumKnobs() == 12, "control panel: twelve knobs");
+    {
+        // the threshold handle has the knobs' gestures: Cmd / Ctrl-click resets, double-click types on the centre dial
+        auto& d = e->getLevelDisplay();
+        auto& threshold = vocal->param (ids::threshold);
+        auto* dial = e->getControlPanel().getKnob (ids::threshold);
+        const float before = threshold.getValue();
+        auto src = juce::Desktop::getInstance().getMainMouseSource();
+        auto click = [&] (juce::ModifierKeys m, int clicks)
+        {
+            const auto c = d.handleBounds().getCentre();
+            const auto now = juce::Time::getCurrentTime();
+            const juce::MouseEvent ev (src, c, m, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, &d, &d, now, c, now, clicks, false);
+            d.mouseDown (ev);
+            d.mouseUp (ev);
+            if (clicks > 1) d.mouseDoubleClick (ev);
+        };
+        const juce::ModifierKeys lb (juce::ModifierKeys::leftButtonModifier);
+        for (auto mod : { juce::ModifierKeys::commandModifier, juce::ModifierKeys::altModifier })
+        {
+            setParam (*vocal, ids::threshold, -31.0f);
+            click (lb.withFlags (mod), 1);
+            check (std::abs (threshold.getValue() - threshold.getDefaultValue()) < 1.0e-5f, "threshold handle: Cmd / Alt-click resets");
+        }
+        setParam (*vocal, ids::threshold, -31.0f);
+        click (lb, 2);
+        check (std::abs (vocal->apvts.getRawParameterValue (ids::threshold)->load() + 31.0f) < 0.02f, "threshold handle: double-click keeps the value");
+        auto* field = dynamic_cast<juce::TextEditor*> (dial->getChildComponent (0));
+        check (field != nullptr, "threshold handle: double-click opens typing on the centre dial");
+        if (field != nullptr)
+        {
+            field->setText ("-25");
+            field->onReturnKey();
+            check (std::abs (vocal->apvts.getRawParameterValue (ids::threshold)->load() + 25.0f) < 0.02f, "centre dial: typed value");
+        }
+        threshold.setValueNotifyingHost (before);
+    }
     e->openSidechain();
     check (e->getSidechainPopover() != nullptr, "side-chain popover opens");
     {

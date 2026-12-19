@@ -16,6 +16,7 @@ public:
     st::MultiView* getMultiView() noexcept { return multiView.get(); }
     void openSidechain() { if (sidechain == nullptr) toggleSidechain(); }
     stcomp::SidechainPopover* getSidechainPopover() noexcept { return sidechain.get(); }
+    stcomp::LevelDisplay& getLevelDisplay() noexcept { return display; }
     stcomp::ControlPanel& getControlPanel() noexcept { return panel; }
     /** Recording / tests: stops the display clock; frames are then advanced with stepFrame (deterministic). */
     void driveFramesManually() { clock.reset(); }
