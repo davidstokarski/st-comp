@@ -1,6 +1,6 @@
 // ST Comp whole-plugin tests: every style's curve and timing, lookahead, hold, nulls, latency, channel modes, the
 // side chain (filter, listen, external input), upward compression, processor stress, state, presets, the
-// multiview module, and editor snapshots (--snapshot <dir>).
+// multiview module, sessions of released versions (StateCompat.cpp), and editor snapshots (--snapshot <dir>).
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "ui/Strip.h"
@@ -711,6 +711,8 @@ static void testEditorAndMultiView()
     ed.reset();
 }
 
+int runStateCompat (int& numChecks);   // StateCompat.cpp
+
 static int runTests()
 {
     juce::ScopedJuceInitialiser_GUI gui;
@@ -719,6 +721,10 @@ static int runTests()
     testEngine();
     testProcessor();
     testEditorAndMultiView();
+    {
+        int checks = 0;
+        failures += runStateCompat (checks);
+    }
     std::cout << (failures == 0 ? "ALL PASSED" : juce::String (failures) + " FAILURES") << "\n";
     return failures == 0 ? 0 : 1;
 }
@@ -967,6 +973,12 @@ int main (int argc, char** argv)
         snapshotDir = juce::File (args[args.indexOf ("--snapshot") + 1]);
         juce::JUCEApplicationBase::createInstance = &createSnapshotApp;
         return st::runTestApp (argc, argv);
+    }
+    if (args.contains ("--state-compat"))
+    {
+        juce::ScopedJuceInitialiser_GUI gui;
+        int checks = 0;
+        return runStateCompat (checks) == 0 ? 0 : 1;
     }
     return runTests();
 }
