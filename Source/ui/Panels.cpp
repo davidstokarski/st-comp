@@ -183,11 +183,14 @@ void ThresholdDial::paint (juce::Graphics& g)
     g.setColour (t.silkMark);
     g.strokePath (mark, juce::PathStrokeType (2.08f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-    const auto text = getParameter().getCurrentValueAsText();
-    g.setColour (t.text);
-    style::textOn (g, text.upToFirstOccurrenceOf (" ", false, false), st::fonts::semibold (28.1f), c.x, c.y + 4.8f);
-    g.setColour (t.textDim);
-    style::textOn (g, "dB", st::fonts::medium (11.6f), c.x, c.y + 20.0f);
+    if (getNumChildComponents() == 0)   // not while a value is being typed
+    {
+        const auto text = getParameter().getCurrentValueAsText();
+        g.setColour (t.text);
+        style::textOn (g, text.upToFirstOccurrenceOf (" ", false, false), st::fonts::semibold (28.1f), c.x, c.y + 4.8f);
+        g.setColour (t.textDim);
+        style::textOn (g, "dB", st::fonts::medium (11.6f), c.x, c.y + 20.0f);
+    }
     g.setColour (gainColour);
     style::textOn (g, liveText, st::fonts::semibold (11.6f), c.x, c.y + 54.4f);
 }
@@ -390,10 +393,10 @@ void FooterBar::paint (juce::Graphics& g)
 void FooterBar::resized()
 {
     const int h = getHeight() - 1;
-    quality.setBounds (17, 1, 158, h);
-    channels.setBounds (181, 1, 160, h);
-    range.setBounds (346, 1, 135, h);
-    speed.setBounds (485, 1, 108, h);
+    quality.setBounds (18, 1, 158, h);
+    channels.setBounds (182, 1, 160, h);
+    range.setBounds (347, 1, 135, h);
+    speed.setBounds (486, 1, 108, h);
     input.setBounds (793, 1, 130, h);
     bypass.setBounds (934, 1, 110, h);
 }

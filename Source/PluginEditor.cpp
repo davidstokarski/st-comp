@@ -98,6 +98,7 @@ void StCompEditor::toggleSidechain()
 {
     if (sidechain != nullptr) { closeSidechain(); return; }
     sidechain = std::make_unique<SidechainPopover> (proc);
+    sidechain->setBufferedToImage (true);   // its frame, shadow and knobs stand still above the moving display
     sidechain->onClose = [this]
     {
         juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<StCompEditor> (this)]
