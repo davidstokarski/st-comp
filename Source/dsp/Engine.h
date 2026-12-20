@@ -20,6 +20,8 @@ struct EngineSettings
     bool externalSidechain = false;
     bool listen = false;         // output what the detector hears
     bool bypass = false;
+
+    ST_EQUAL_IF_ALL_MEMBERS_ARE (EngineSettings)
 };
 
 /** ST Comp's whole signal path, independent of AudioProcessor (offline testable):
@@ -78,6 +80,7 @@ private:
     int frameLength = 192, frameCount = 0;
     float frameIn = 0.0f, frameOut = 0.0f, frameGr = 0.0f, frameDet = -120.0f;
 
+    void applySettings() noexcept;
     void updateLatency() noexcept;
 };
 

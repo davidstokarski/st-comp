@@ -13,6 +13,15 @@ namespace
     /** Diode bridge: exponential knee, the negative side clips harder (unity slope at 0 on both sides). */
     inline float diode (float x) noexcept { return x >= 0.0f ? 1.0f - std::exp (-x) : -(1.0f - std::exp (1.5f * x)) / 1.5f; }
     inline float tapeCurve (float x) noexcept { return x / std::pow (1.0f + std::pow (std::abs (x), 2.2f), 1.0f / 2.2f); }
+
+    // The same curves for the sample loops (st::dsp::quick...: no calls, four samples at once)
+    inline float fastTube (float x, float offset, float norm) noexcept { return (st::dsp::quickTanh (x + kTubeBias) - offset) * norm; }
+    inline float fastDiode (float x) noexcept
+    {
+        const float e = 1.0f - st::dsp::quickExp (x >= 0.0f ? -x : 1.5f * x);
+        return x >= 0.0f ? e : -e / 1.5f;
+    }
+    inline float fastTape (float x) noexcept { return x * st::dsp::quickPow (1.0f + st::dsp::quickPow (std::abs (x), 2.2f), -1.0f / 2.2f); }
 }
 
 float CharacterStage::shape (int character, float x) noexcept
@@ -96,49 +105,84 @@ void CharacterStage::process (float* const* data, int numCh, int n, Harmonics ha
     }
 
     const float step = n > 1 ? (colourTo - colourFrom) / (float) n : 0.0f;
-    for (int c = 0; c < numCh; ++c)
+    const float offset = std::tanh (kTubeBias), unity = kTubeNorm;
+    float work[2][kPiece];
+    for (int start = 0; start < n; start += kPiece)
     {
-        float* d = data[c];
-        float colour = colourFrom;
-        for (int i = 0; i < n; ++i, colour += step)
+        const int len = juce::jmin (kPiece, n - start);
+        float* d[2] = { data[0] + start, numCh > 1 ? data[1] + start : nullptr };
+        float* y[2] = { work[0], work[1] };
+        auto filter = [&] (auto& f, float* const* x)
         {
-            float x = d[i];
-
-            // 1. style colour
-            if (colouring) x += colour * (harmonicShape (harmonics, x) - x);
-
-            // 2. character drive
-            if (driving)
+            if (numCh > 1) f.process (x[0], x[1], len);
+            else           f.process (x[0], len, 0);
+        };
+        auto each = [&] (float* const* out, float* const* in, auto&& f)
+        {
+            for (int c = 0; c < numCh; ++c)
             {
-                float y;
-                switch (ch)
-                {
-                    case Character::tube:  y = tube (g * x) * norm; break;
-                    case Character::diode: y = diode (g * x) * norm; break;
-                    case Character::tape:  y = tapeLp.processSample (c, tapeCurve (g * x) * norm); break;
-                    case Character::transformer:
-                    {
-                        // lows driven ~6 dB harder, then the same amount taken back off
-                        const float pre = x + xfmrPre.processSample (c, x);
-                        const float s = std::tanh (g * pre) * norm;
-                        y = s - 0.5f * xfmrPost.processSample (c, s);
-                        break;
-                    }
-                    case Character::bright:
-                    {
-                        // highs driven 9 dB harder, 6 dB taken back: brighter harmonics and a little air
-                        const float s = std::tanh (g * brightPre.processSample (c, x)) * norm;
-                        y = brightPost.processSample (c, s);
-                        break;
-                    }
-                    case Character::clean:
-                    default: y = x; break;
-                }
-                x += wet * (y - x);
+                float* o = out[c];
+                const float* x = in[c];
+                for (int i = 0; i < len; ++i) o[i] = f (x[i]);
             }
+        };
 
-            d[i] = dc.processSample (c, x);
+        // 1. style colour
+        if (colouring)
+        {
+            const float colour = colourFrom + step * (float) start;
+            auto add = [&] (auto&& f)
+            {
+                for (int c = 0; c < numCh; ++c)
+                {
+                    float* x = d[c];
+                    for (int i = 0; i < len; ++i) x[i] += (colour + step * (float) i) * (f (x[i]) - x[i]);
+                }
+            };
+            if (harmonics == Harmonics::even)     add ([offset, unity] (float x) { return fastTube (x, offset, unity); });
+            else if (harmonics == Harmonics::odd) add ([] (float x) { return st::dsp::quickTanh (x); });
+            else                                  add ([] (float x) { return fastDiode (x); });
         }
+
+        // 2. character drive
+        if (driving)
+        {
+            switch (ch)
+            {
+                case Character::tube:  each (y, d, [=] (float x) { return fastTube (g * x, offset, unity) * norm; }); break;
+                case Character::diode: each (y, d, [=] (float x) { return fastDiode (g * x) * norm; }); break;
+                case Character::tape:
+                    each (y, d, [=] (float x) { return fastTape (g * x) * norm; });
+                    filter (tapeLp, y);
+                    break;
+                case Character::transformer:
+                {
+                    // lows driven ~6 dB harder, then the same amount taken back off
+                    float low[2][kPiece];
+                    float* lows[2] = { low[0], low[1] };
+                    for (int c = 0; c < numCh; ++c) std::copy (d[c], d[c] + len, lows[c]);
+                    filter (xfmrPre, lows);
+                    for (int c = 0; c < numCh; ++c)
+                        for (int i = 0; i < len; ++i) low[c][i] = work[c][i] = st::dsp::quickTanh (g * (d[c][i] + low[c][i])) * norm;
+                    filter (xfmrPost, lows);
+                    for (int c = 0; c < numCh; ++c)
+                        for (int i = 0; i < len; ++i) work[c][i] = work[c][i] - 0.5f * low[c][i];
+                    break;
+                }
+                case Character::bright:
+                    // highs driven 9 dB harder, 6 dB taken back: brighter harmonics and a little air
+                    for (int c = 0; c < numCh; ++c) std::copy (d[c], d[c] + len, y[c]);
+                    filter (brightPre, y);
+                    each (y, y, [=] (float x) { return st::dsp::quickTanh (g * x) * norm; });
+                    filter (brightPost, y);
+                    break;
+                case Character::clean:
+                default: break;
+            }
+            for (int c = 0; c < numCh; ++c)
+                for (int i = 0; i < len; ++i) d[c][i] += wet * (work[c][i] - d[c][i]);
+        }
+        filter (dc, d);
     }
 }
 

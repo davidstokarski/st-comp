@@ -12,6 +12,8 @@ struct SidechainSettings
     float bellHz = 2500.0f;
     float bellGainDb = 0.0f;
     float bellQ = 1.0f;
+
+    ST_EQUAL_IF_ALL_MEMBERS_ARE (SidechainSettings)
 };
 
 /** What the detector hears: side-chain level, a 24 dB/oct low cut, a bell and a 12 dB/oct high cut.

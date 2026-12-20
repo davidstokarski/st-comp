@@ -64,15 +64,16 @@ void SidechainEq::process (float* const* data, int numCh, int n) noexcept
     for (int c = 0; c < numCh; ++c)
     {
         float* d = data[c];
-        for (int i = 0; i < n; ++i)
-        {
-            float x = d[i] * gain;
-            if (lc) x = lowCut[1].processSample (c, lowCut[0].processSample (c, x));
-            if (pk) x = bell.processSample (c, x);
-            if (hc) x = highCut.processSample (c, x);
-            d[i] = x;
-        }
+        for (int i = 0; i < n; ++i) d[i] *= gain;
     }
+    auto run = [&] (st::dsp::Biquad& f)
+    {
+        if (numCh > 1) f.process (data[0], data[1], n);
+        else           f.process (data[0], n, 0);
+    };
+    if (lc) { run (lowCut[0]); run (lowCut[1]); }
+    if (pk) run (bell);
+    if (hc) run (highCut);
 }
 
 float SidechainEq::magnitudeDb (float hz, const SidechainSettings& s, double sr) noexcept

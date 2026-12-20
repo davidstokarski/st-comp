@@ -36,6 +36,8 @@ public:
     static float harmonicShape (Harmonics, float x) noexcept;
 
 private:
+    static constexpr int kPiece = 128;   // samples worked on at a time
+
     double fs = 48000.0;
     st::dsp::OnePole tapeLp, xfmrPre, xfmrPost;
     st::dsp::Biquad brightPre, brightPost;

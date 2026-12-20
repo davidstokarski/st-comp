@@ -17,6 +17,8 @@ struct CompSettings
     float holdMs = 0.0f;
     bool autoRelease = false;
     float stereoLink = 1.0f;     // 0..1
+
+    ST_EQUAL_IF_ALL_MEMBERS_ARE (CompSettings)
 };
 
 /** A style's stage curve resolved against the user's controls (threshold, slope, knee, shape). */
@@ -64,6 +66,8 @@ public:
         Feedback stages use the detector times their own previous gain (they hear the compressed signal). */
     void computeGain (const float* const* detector, int numCh, int n) noexcept;
     const float* getGainDb (int ch) const noexcept { return gains[(size_t) juce::jlimit (0, kMaxChannels - 1, ch)].data(); }
+    /** The same as a factor. */
+    const float* getGain (int ch) const noexcept { return factors[(size_t) juce::jlimit (0, kMaxChannels - 1, ch)].data(); }
 
     /** Static transfer: gain change (dB) for a steady detector level `inDb`. Any thread. */
     static float staticGainDb (float inDb, const CompSettings&) noexcept;
@@ -83,11 +87,16 @@ private:
         std::array<float, kMaxChannels> meanSq {}, g {}, slow {}, opto {}, smooth {}, out {}, prevGain { 1.0f, 1.0f };
         std::array<int, kMaxChannels> hold {};
         float optoMemory = 0.0f;
+
+        bool channelsAgree() const noexcept;
+        void copyFirstChannel() noexcept;
     };
     struct StageCoeffs
     {
         float att = 1.0f, rel = 1.0f, rms = 1.0f, fastRel = 1.0f, slowAtt = 1.0f, slowRel = 1.0f,
               optoFastRel = 1.0f, optoSlowAtt = 1.0f, smooth = 1.0f, ratePerSample = 0.0f, releaseMs = 100.0f;
+        double attLog = -200.0;                  // programme-dependent attack: log2 (1 - att) and the ends of its range
+        float attSmall = 1.0f, attBig = 1.0f;
     };
 
     CompSettings settings;
@@ -97,9 +106,20 @@ private:
     std::array<StageCoeffs, kMaxStages> coeffs;
     std::array<StageState, kMaxStages> state;
     float detectorDb = -120.0f;
-    std::array<std::vector<float>, kMaxChannels> gains;
+    std::array<std::vector<float>, kMaxChannels> gains, factors;
+
+    std::array<std::vector<float>, kMaxChannels> inputs, levels;   // one stage at a time
+    std::array<std::array<std::vector<float>, kMaxChannels>, kMaxStages> traces;   // feedback stages: gain change, dB
+    std::vector<float> rows, silence;
 
     float coeff (float ms) const noexcept;
+    bool isDual (const StageSpec&) const noexcept;
+    float ballistics (const StageSpec&, const StageCoeffs&, StageState&, int channel, float target, float optoSlowRel) const noexcept;
+    void runForward (int stage, int numCh, int n) noexcept;
+    void runFeedback (int numCh, int n) noexcept;
+    void runTouchyFeedback (int numCh, int n) noexcept;
+    void lightCell (int stage, int numCh, int n) noexcept;
+    bool loopIsTouchy (int stage) const noexcept;
 };
 
 } // namespace stcomp

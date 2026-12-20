@@ -33,7 +33,7 @@ void Engine::prepare (double sampleRate, int maxBlockSize, int numChannels)
     frameLength = juce::jmax (16, juce::roundToInt (fs * 0.004));
     history.setFrameRate (fs / frameLength);
     prepared = true;
-    setSettings (settings);
+    applySettings();
     reset();
 }
 
@@ -85,7 +85,14 @@ void Engine::setQuality (int index)
 
 void Engine::setSettings (const EngineSettings& s) noexcept
 {
+    if (s == settings) return;   // called for every chunk: nothing below needs doing while nothing moves
     settings = s;
+    applySettings();
+}
+
+void Engine::applySettings() noexcept
+{
+    const auto& s = settings;
     comp.setSettings (s.comp);
     scEq.setSettings (s.sidechain);
     inGain.setTarget (st::dsp::dbToGain (s.inputDb));
@@ -110,17 +117,22 @@ void Engine::process (juce::AudioBuffer<float>& main, const juce::AudioBuffer<fl
     float* d[2] = { main.getWritePointer (0), numCh > 1 ? main.getWritePointer (1) : nullptr };
 
     // ---- keep the raw input (bypass / mix dry), latency aligned; then the input gain
-    for (int c = 0; c < numCh; ++c) raw.copyFrom (c, 0, main, c, 0, n);
-    for (int i = 0; i < n; ++i)
-    {
-        const float g = inGainRamp[(size_t) i] = inGain.getNext();
-        for (int c = 0; c < numCh; ++c) d[c][i] *= g;
-    }
-    for (int c = 0; c < numCh; ++c) rawDelay.processChannel (c, raw.getWritePointer (c), n);
-    rawDelay.advance (n);
-
     float inPeak = 0.0f;
-    for (int c = 0; c < numCh; ++c) inPeak = juce::jmax (inPeak, main.getMagnitude (c, 0, n));
+    const bool inGainMoves = inGain.isSmoothing();
+    const float inGainNow = inGain.getCurrent();
+    if (inGainMoves) inGain.fillRamp (inGainRamp.data(), n);
+    for (int c = 0; c < numCh; ++c)
+    {
+        float* x = d[c];
+        float* r = raw.getWritePointer (c);
+        const float* ramp = inGainRamp.data();
+        std::copy (x, x + n, r);
+        if (inGainMoves) for (int i = 0; i < n; ++i) x[i] *= ramp[i];
+        else             for (int i = 0; i < n; ++i) x[i] *= inGainNow;
+        inPeak = juce::jmax (inPeak, st::dsp::peakOf (x, n));
+        rawDelay.processChannel (c, r, n);
+    }
+    rawDelay.advance (n);
 
     // ---- detector: the main signal or the side-chain input, through the side-chain level / EQ
     const bool ext = settings.externalSidechain && sidechain != nullptr && sidechain->getNumChannels() > 0
@@ -161,9 +173,10 @@ void Engine::process (juce::AudioBuffer<float>& main, const juce::AudioBuffer<fl
     {
         float* x = d[first + k];
         const float* g = comp.getGainDb (k);
+        const float* f = comp.getGain (k);
+        for (int i = 0; i < n; ++i) x[i] *= f[i];
         for (int i = 0; i < n; ++i)
         {
-            x[i] *= st::dsp::dbToGain (g[i]);
             grStrong = st::LevelHistory::strongerGain (grStrong, g[i]);
             grSum += g[i];
         }
@@ -190,21 +203,42 @@ void Engine::process (juce::AudioBuffer<float>& main, const juce::AudioBuffer<fl
     {
         const float* rw[2] = { raw.getReadPointer (0), numCh > 1 ? raw.getReadPointer (1) : nullptr };
         const float* ls[2] = { listenBuf.getReadPointer (0), numCh > 1 ? listenBuf.getReadPointer (1) : nullptr };
-        for (int i = 0; i < n; ++i)
+        auto finish = [] (float wet, float untouched, float ig, float mx, float og)
         {
-            const float mk = makeup.getNext(), mx = mixAmount.getNext(), og = outGain.getNext(),
-                        bp = bypassAmount.getNext(), li = listenAmount.getNext();
-            const float ig = inGainRamp[(size_t) i];   // the Mix dry signal has the input gain too
-            for (int c = 0; c < numCh; ++c)
+            const float dry = untouched * ig;   // the Mix dry signal has the input gain too
+            return (dry + mx * (wet - dry)) * og;
+        };
+        if (inGainMoves || makeup.isSmoothing() || mixAmount.isSmoothing() || outGain.isSmoothing() || bypassAmount.isSmoothing()
+            || listenAmount.isSmoothing())
+        {
+            if (! inGainMoves) std::fill_n (inGainRamp.begin(), n, inGainNow);
+            for (int i = 0; i < n; ++i)
             {
-                const float dry = rw[c][i] * ig;
-                float y = (dry + mx * (d[c][i] * mk - dry)) * og;
-                if (listening) y += li * (ls[c][i] - y);
-                y += bp * (rw[c][i] - y);
-                d[c][i] = y;
-                outPeak = juce::jmax (outPeak, std::abs (y));
+                const float mk = makeup.getNext(), mx = mixAmount.getNext(), og = outGain.getNext(),
+                            bp = bypassAmount.getNext(), li = listenAmount.getNext();
+                for (int c = 0; c < numCh; ++c)
+                {
+                    float y = finish (d[c][i] * mk, rw[c][i], inGainRamp[(size_t) i], mx, og);
+                    if (listening) y += li * (ls[c][i] - y);
+                    d[c][i] = y + bp * (rw[c][i] - y);
+                }
             }
         }
+        else
+        {
+            const float ig = inGainNow, mk = makeup.getCurrent(), mx = mixAmount.getCurrent(), og = outGain.getCurrent(),
+                        bp = bypassAmount.getCurrent(), li = listenAmount.getCurrent();
+            for (int c = 0; c < numCh; ++c)
+            {
+                float* x = d[c];
+                const float* r = rw[c];
+                const float* l = ls[c];
+                for (int i = 0; i < n; ++i) x[i] = finish (x[i] * mk, r[i], ig, mx, og);
+                if (listening) for (int i = 0; i < n; ++i) x[i] += li * (l[i] - x[i]);
+                for (int i = 0; i < n; ++i) x[i] += bp * (r[i] - x[i]);
+            }
+        }
+        for (int c = 0; c < numCh; ++c) outPeak = juce::jmax (outPeak, st::dsp::peakOf (d[c], n));
     }
 
     // ---- meters + history
