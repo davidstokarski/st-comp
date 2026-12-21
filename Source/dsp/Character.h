@@ -43,6 +43,8 @@ private:
     st::dsp::Biquad brightPre, brightPost;
     st::dsp::DcBlocker dc;
     float lastTapeHz = -1.0f;
+    float lastDrive = -1.0f, cachedG = 1.0f, cachedNorm = 1.0f, cachedWet = 0.0f;
+    int lastCharacter = -1;
 };
 
 } // namespace stcomp

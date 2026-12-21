@@ -9,7 +9,7 @@ void Engine::prepare (double sampleRate, int maxBlockSize, int numChannels)
     maxBlock = juce::jmax (1, maxBlockSize);
     channels = juce::jlimit (1, 2, numChannels);
 
-    oversampler.prepare (fs, maxBlock, channels);
+    oversampler.prepare (fs, maxBlock, channels, 3);
     oversampler.setFactorIndex (quality);
 
     int maxOs = 0;
@@ -111,42 +111,72 @@ void Engine::applySettings() noexcept
 
 void Engine::process (juce::AudioBuffer<float>& main, const juce::AudioBuffer<float>* sidechain, int n) noexcept
 {
+    using namespace st::dsp;
     n = juce::jmin (n, maxBlock);
     const int numCh = juce::jmin (channels, main.getNumChannels());
     if (n <= 0 || numCh <= 0) return;
     float* d[2] = { main.getWritePointer (0), numCh > 1 ? main.getWritePointer (1) : nullptr };
 
-    // ---- keep the raw input (bypass / mix dry), latency aligned; then the input gain
-    float inPeak = 0.0f;
+    // ---- keep the raw input (bypass / mix dry) when needed; apply input gain & peak in one SIMD pass
     const bool inGainMoves = inGain.isSmoothing();
     const float inGainNow = inGain.getCurrent();
+    const bool anySmoothing = inGainMoves || makeup.isSmoothing() || mixAmount.isSmoothing()
+                              || outGain.isSmoothing() || bypassAmount.isSmoothing() || listenAmount.isSmoothing();
+    const bool listening = settings.listen || listenAmount.isSmoothing() || listenAmount.getCurrent() > 0.0f;
+    const bool needRaw = anySmoothing || latency > 0 || mixAmount.getCurrent() < 1.0f || bypassAmount.getCurrent() > 0.0f;
+
+    float inPeak = 0.0f;
     if (inGainMoves) inGain.fillRamp (inGainRamp.data(), n);
     for (int c = 0; c < numCh; ++c)
     {
         float* x = d[c];
-        float* r = raw.getWritePointer (c);
-        const float* ramp = inGainRamp.data();
-        std::copy (x, x + n, r);
-        if (inGainMoves) for (int i = 0; i < n; ++i) x[i] *= ramp[i];
-        else             for (int i = 0; i < n; ++i) x[i] *= inGainNow;
-        inPeak = juce::jmax (inPeak, st::dsp::peakOf (x, n));
-        rawDelay.processChannel (c, r, n);
+        if (needRaw)
+        {
+            float* r = raw.getWritePointer (c);
+            std::memcpy (r, x, (size_t) n * sizeof (float));
+            rawDelay.processChannel (c, r, n);
+        }
+        else
+        {
+            // Keep rawDelay warm in case lookahead moves from 0 to >0 mid-stream (delay == 0 only writes x into ring)
+            rawDelay.processChannel (c, x, n);
+        }
+        if (inGainMoves)
+        {
+            const float* ramp = inGainRamp.data();
+            Float4 vMax = four (0.0f);
+            int i = 0;
+            for (; i + 4 <= n; i += 4)
+            {
+                const Float4 vx = load4 (x + i) * load4 (ramp + i);
+                store4 (x + i, vx);
+                vMax = larger (vMax, magnitude (vx));
+            }
+            float pk = juce::jmax (juce::jmax (lane (vMax, 0), lane (vMax, 1)), juce::jmax (lane (vMax, 2), lane (vMax, 3)));
+            for (; i < n; ++i) { x[i] *= ramp[i]; pk = juce::jmax (pk, std::abs (x[i])); }
+            inPeak = juce::jmax (inPeak, pk);
+        }
+        else if (! juce::exactlyEqual (inGainNow, 1.0f))
+        {
+            const Float4 vg = four (inGainNow);
+            Float4 vMax = four (0.0f);
+            int i = 0;
+            for (; i + 4 <= n; i += 4)
+            {
+                const Float4 vx = load4 (x + i) * vg;
+                store4 (x + i, vx);
+                vMax = larger (vMax, magnitude (vx));
+            }
+            float pk = juce::jmax (juce::jmax (lane (vMax, 0), lane (vMax, 1)), juce::jmax (lane (vMax, 2), lane (vMax, 3)));
+            for (; i < n; ++i) { x[i] *= inGainNow; pk = juce::jmax (pk, std::abs (x[i])); }
+            inPeak = juce::jmax (inPeak, pk);
+        }
+        else
+        {
+            inPeak = juce::jmax (inPeak, peakOf (x, n));
+        }
     }
     rawDelay.advance (n);
-
-    // ---- detector: the main signal or the side-chain input, through the side-chain level / EQ
-    const bool ext = settings.externalSidechain && sidechain != nullptr && sidechain->getNumChannels() > 0
-                     && sidechain->getNumSamples() >= n;
-    for (int c = 0; c < numCh; ++c)
-    {
-        if (ext) detector.copyFrom (c, 0, *sidechain, juce::jmin (c, sidechain->getNumChannels() - 1), 0, n);
-        else detector.copyFrom (c, 0, main, c, 0, n);
-    }
-    float* det[2] = { detector.getWritePointer (0), numCh > 1 ? detector.getWritePointer (1) : nullptr };
-    scEq.process (det, numCh, n);
-    const bool listening = settings.listen || listenAmount.isSmoothing() || listenAmount.getCurrent() > 0.0f;
-    if (listening)
-        for (int c = 0; c < numCh; ++c) listenBuf.copyFrom (c, 0, detector, c, 0, n);
 
     // ---- channel mode: which channels are detected and processed (M/S modes work on mid / side)
     const auto mode = (ChannelMode) juce::jlimit (0, 5, settings.channelMode);
@@ -155,62 +185,144 @@ void Engine::process (juce::AudioBuffer<float>& main, const juce::AudioBuffer<fl
     int first = 0, count = numCh;
     if (stereo && (mode == ChannelMode::mid || mode == ChannelMode::left)) count = 1;
     if (stereo && (mode == ChannelMode::side || mode == ChannelMode::right)) { first = 1; count = 1; }
-    if (ms)
+
+    // ---- detector: avoid copying main -> detector when internal, no SC EQ, no lookahead overwrite, and no M/S/listen
+    const bool ext = settings.externalSidechain && sidechain != nullptr && sidechain->getNumChannels() > 0
+                     && sidechain->getNumSamples() >= n;
+    const bool scActive = scEq.isActive();
+    const float* detRead[2];
+    if (! ext && ! scActive && ! ms && ! listening && lookaheadSamples == 0)
     {
-        st::dsp::encodeMidSide (d[0], d[1], n);
-        st::dsp::encodeMidSide (det[0], det[1], n);
+        detRead[0] = d[0];
+        detRead[1] = d[1];
+    }
+    else if (ext && ! scActive && ! ms && ! listening)
+    {
+        detRead[0] = sidechain->getReadPointer (0);
+        detRead[1] = numCh > 1 ? sidechain->getReadPointer (juce::jmin (1, sidechain->getNumChannels() - 1)) : nullptr;
+    }
+    else
+    {
+        float* det[2] = { detector.getWritePointer (0), numCh > 1 ? detector.getWritePointer (1) : nullptr };
+        for (int c = 0; c < numCh; ++c)
+        {
+            if (ext) std::memcpy (det[c], sidechain->getReadPointer (juce::jmin (c, sidechain->getNumChannels() - 1)), (size_t) n * sizeof (float));
+            else     std::memcpy (det[c], d[c], (size_t) n * sizeof (float));
+        }
+        if (scActive) scEq.process (det, numCh, n);
+        if (listening)
+            for (int c = 0; c < numCh; ++c) std::memcpy (listenBuf.getWritePointer (c), det[c], (size_t) n * sizeof (float));
+        if (ms)
+        {
+            encodeMidSide (d[0], d[1], n);
+            encodeMidSide (det[0], det[1], n);
+        }
+        detRead[0] = det[0];
+        detRead[1] = det[1];
     }
 
-    // ---- lookahead: the audio is late, the detector isn't
+    // ---- lookahead: the audio is late, the detector isn't (when delay == 0, processChannel only keeps ring warm)
     for (int c = 0; c < numCh; ++c) lookahead.processChannel (c, d[c], n);
     lookahead.advance (n);
 
     // ---- gain computer + ballistics (base rate), applied before the colour stage
-    const float* detPtrs[2] = { det[first], count > 1 ? det[1] : nullptr };
+    const float* detPtrs[2] = { detRead[first], count > 1 ? detRead[1] : nullptr };
     comp.computeGain (detPtrs, count, n);
     float grStrong = 0.0f, grSum = 0.0f;
-    for (int k = 0; k < count; ++k)
+    if (count == 2 && comp.wasLinkedMono())
     {
-        float* x = d[first + k];
-        const float* g = comp.getGainDb (k);
-        const float* f = comp.getGain (k);
-        for (int i = 0; i < n; ++i) x[i] *= f[i];
-        for (int i = 0; i < n; ++i)
+        float* x0 = d[0];
+        float* x1 = d[1];
+        const float* g = comp.getGainDb (0);
+        const float* f = comp.getGain (0);
+        Float4 vMin = four (0.0f), vMax = four (0.0f), vSum = four (0.0f);
+        int i = 0;
+        for (; i + 4 <= n; i += 4)
         {
+            const Float4 vf = load4 (f + i);
+            store4 (x0 + i, load4 (x0 + i) * vf);
+            store4 (x1 + i, load4 (x1 + i) * vf);
+            const Float4 vg = load4 (g + i);
+            vMin = smaller (vMin, vg);
+            vMax = larger (vMax, vg);
+            vSum += vg;
+        }
+        const float lo = juce::jmin (juce::jmin (lane (vMin, 0), lane (vMin, 1)), juce::jmin (lane (vMin, 2), lane (vMin, 3)));
+        const float hi = juce::jmax (juce::jmax (lane (vMax, 0), lane (vMax, 1)), juce::jmax (lane (vMax, 2), lane (vMax, 3)));
+        grStrong = st::LevelHistory::strongerGain (lo, hi);
+        grSum = lane (vSum, 0) + lane (vSum, 1) + lane (vSum, 2) + lane (vSum, 3);
+        for (; i < n; ++i)
+        {
+            x0[i] *= f[i]; x1[i] *= f[i];
             grStrong = st::LevelHistory::strongerGain (grStrong, g[i]);
             grSum += g[i];
         }
+        grSum *= 2.0f;
+    }
+    else
+    {
+        for (int k = 0; k < count; ++k)
+        {
+            float* x = d[first + k];
+            const float* g = comp.getGainDb (k);
+            const float* f = comp.getGain (k);
+            Float4 vMin = four (0.0f), vMax = four (0.0f), vSum = four (0.0f);
+            int i = 0;
+            for (; i + 4 <= n; i += 4)
+            {
+                store4 (x + i, load4 (x + i) * load4 (f + i));
+                const Float4 vg = load4 (g + i);
+                vMin = smaller (vMin, vg);
+                vMax = larger (vMax, vg);
+                vSum += vg;
+            }
+            const float lo = juce::jmin (juce::jmin (lane (vMin, 0), lane (vMin, 1)), juce::jmin (lane (vMin, 2), lane (vMin, 3)));
+            const float hi = juce::jmax (juce::jmax (lane (vMax, 0), lane (vMax, 1)), juce::jmax (lane (vMax, 2), lane (vMax, 3)));
+            grStrong = st::LevelHistory::strongerGain (grStrong, st::LevelHistory::strongerGain (lo, hi));
+            grSum += lane (vSum, 0) + lane (vSum, 1) + lane (vSum, 2) + lane (vSum, 3);
+            for (; i < n; ++i)
+            {
+                x[i] *= f[i];
+                grStrong = st::LevelHistory::strongerGain (grStrong, g[i]);
+                grSum += g[i];
+            }
+        }
     }
     const float grMean = grSum / (float) (n * count);
-    if (ms) st::dsp::decodeMidSide (d[0], d[1], n);
+    if (ms) decodeMidSide (d[0], d[1], n);
 
-    // ---- oversampled colour: the style's harmonics + character drive (always through the oversampler, so the
-    //      latency never changes)
+    // ---- oversampled colour: the style's harmonics + character drive (bypass oversampler completely at 1x)
     {
         const auto& info = getStyleInfo (settings.comp.style);
         const float colour = Compressor::colourAmount (settings.comp.style, grMean);
-        juce::dsp::AudioBlock<float> block (d, (size_t) numCh, (size_t) n);
-        auto up = oversampler.processUp (block);
-        float* upPtrs[2] = { up.getChannelPointer (0), numCh > 1 ? up.getChannelPointer (1) : nullptr };
-        character.process (upPtrs, numCh, (int) up.getNumSamples(), info.harmonics, lastColour, colour,
-                           settings.character, settings.drive);
-        oversampler.processDown (block);
+        if (quality == 0)
+        {
+            character.process (d, numCh, n, info.harmonics, lastColour, colour, settings.character, settings.drive);
+        }
+        else
+        {
+            juce::dsp::AudioBlock<float> block (d, (size_t) numCh, (size_t) n);
+            auto up = oversampler.processUp (block);
+            float* upPtrs[2] = { up.getChannelPointer (0), numCh > 1 ? up.getChannelPointer (1) : nullptr };
+            character.process (upPtrs, numCh, (int) up.getNumSamples(), info.harmonics, lastColour, colour,
+                               settings.character, settings.drive);
+            oversampler.processDown (block);
+        }
         lastColour = colour;
     }
 
-    // ---- make-up, mix, output, listen, bypass
+    // ---- make-up, mix, output, listen, bypass (fused with outPeak)
     float outPeak = 0.0f;
     {
         const float* rw[2] = { raw.getReadPointer (0), numCh > 1 ? raw.getReadPointer (1) : nullptr };
         const float* ls[2] = { listenBuf.getReadPointer (0), numCh > 1 ? listenBuf.getReadPointer (1) : nullptr };
-        auto finish = [] (float wet, float untouched, float ig, float mx, float og)
+        if (anySmoothing)
         {
-            const float dry = untouched * ig;   // the Mix dry signal has the input gain too
-            return (dry + mx * (wet - dry)) * og;
-        };
-        if (inGainMoves || makeup.isSmoothing() || mixAmount.isSmoothing() || outGain.isSmoothing() || bypassAmount.isSmoothing()
-            || listenAmount.isSmoothing())
-        {
+            auto finish = [] (float wet, float untouched, float ig, float mx, float og)
+            {
+                const float dry = untouched * ig;
+                return (dry + mx * (wet - dry)) * og;
+            };
             if (! inGainMoves) std::fill_n (inGainRamp.begin(), n, inGainNow);
             for (int i = 0; i < n; ++i)
             {
@@ -223,22 +335,84 @@ void Engine::process (juce::AudioBuffer<float>& main, const juce::AudioBuffer<fl
                     d[c][i] = y + bp * (rw[c][i] - y);
                 }
             }
+            for (int c = 0; c < numCh; ++c) outPeak = juce::jmax (outPeak, peakOf (d[c], n));
         }
         else
         {
             const float ig = inGainNow, mk = makeup.getCurrent(), mx = mixAmount.getCurrent(), og = outGain.getCurrent(),
-                        bp = bypassAmount.getCurrent(), li = listenAmount.getCurrent();
-            for (int c = 0; c < numCh; ++c)
+                        bp = bypassAmount.getCurrent(), li = listening ? listenAmount.getCurrent() : 0.0f;
+            const float s1 = (1.0f - bp) * (1.0f - li);
+            const float wetG = s1 * og * mx * mk;
+            const float dryG = s1 * og * (1.0f - mx) * ig + bp;
+            const float lisG = (1.0f - bp) * li;
+            if (dryG == 0.0f && lisG == 0.0f)
             {
-                float* x = d[c];
-                const float* r = rw[c];
-                const float* l = ls[c];
-                for (int i = 0; i < n; ++i) x[i] = finish (x[i] * mk, r[i], ig, mx, og);
-                if (listening) for (int i = 0; i < n; ++i) x[i] += li * (l[i] - x[i]);
-                for (int i = 0; i < n; ++i) x[i] += bp * (r[i] - x[i]);
+                if (juce::exactlyEqual (wetG, 1.0f))
+                {
+                    for (int c = 0; c < numCh; ++c) outPeak = juce::jmax (outPeak, peakOf (d[c], n));
+                }
+                else
+                {
+                    const Float4 vW = four (wetG);
+                    for (int c = 0; c < numCh; ++c)
+                    {
+                        float* x = d[c];
+                        Float4 vMax = four (0.0f);
+                        int i = 0;
+                        for (; i + 4 <= n; i += 4)
+                        {
+                            const Float4 vx = load4 (x + i) * vW;
+                            store4 (x + i, vx);
+                            vMax = larger (vMax, magnitude (vx));
+                        }
+                        float pk = juce::jmax (juce::jmax (lane (vMax, 0), lane (vMax, 1)), juce::jmax (lane (vMax, 2), lane (vMax, 3)));
+                        for (; i < n; ++i) { x[i] *= wetG; pk = juce::jmax (pk, std::abs (x[i])); }
+                        outPeak = juce::jmax (outPeak, pk);
+                    }
+                }
+            }
+            else if (lisG == 0.0f)
+            {
+                const Float4 vW = four (wetG), vD = four (dryG);
+                for (int c = 0; c < numCh; ++c)
+                {
+                    float* x = d[c];
+                    const float* r = rw[c];
+                    Float4 vMax = four (0.0f);
+                    int i = 0;
+                    for (; i + 4 <= n; i += 4)
+                    {
+                        const Float4 vx = vW * load4 (x + i) + vD * load4 (r + i);
+                        store4 (x + i, vx);
+                        vMax = larger (vMax, magnitude (vx));
+                    }
+                    float pk = juce::jmax (juce::jmax (lane (vMax, 0), lane (vMax, 1)), juce::jmax (lane (vMax, 2), lane (vMax, 3)));
+                    for (; i < n; ++i) { x[i] = wetG * x[i] + dryG * r[i]; pk = juce::jmax (pk, std::abs (x[i])); }
+                    outPeak = juce::jmax (outPeak, pk);
+                }
+            }
+            else
+            {
+                const Float4 vW = four (wetG), vD = four (dryG), vL = four (lisG);
+                for (int c = 0; c < numCh; ++c)
+                {
+                    float* x = d[c];
+                    const float* r = rw[c];
+                    const float* l = ls[c];
+                    Float4 vMax = four (0.0f);
+                    int i = 0;
+                    for (; i + 4 <= n; i += 4)
+                    {
+                        const Float4 vx = vW * load4 (x + i) + vD * load4 (r + i) + vL * load4 (l + i);
+                        store4 (x + i, vx);
+                        vMax = larger (vMax, magnitude (vx));
+                    }
+                    float pk = juce::jmax (juce::jmax (lane (vMax, 0), lane (vMax, 1)), juce::jmax (lane (vMax, 2), lane (vMax, 3)));
+                    for (; i < n; ++i) { x[i] = wetG * x[i] + dryG * r[i] + lisG * l[i]; pk = juce::jmax (pk, std::abs (x[i])); }
+                    outPeak = juce::jmax (outPeak, pk);
+                }
             }
         }
-        for (int c = 0; c < numCh; ++c) outPeak = juce::jmax (outPeak, st::dsp::peakOf (d[c], n));
     }
 
     // ---- meters + history

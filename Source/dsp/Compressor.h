@@ -80,6 +80,8 @@ public:
 
     /** Highest detector level of the last block (dB), for the knee display. */
     float getDetectorDb() const noexcept { return detectorDb; }
+    /** True when the last computeGain() wrote identical gains/factors to channels 0 and 1. */
+    bool wasLinkedMono() const noexcept { return lastLinkedMono; }
 
 private:
     struct StageState
@@ -97,6 +99,7 @@ private:
               optoFastRel = 1.0f, optoSlowAtt = 1.0f, smooth = 1.0f, ratePerSample = 0.0f, releaseMs = 100.0f;
         double attLog = -200.0;                  // programme-dependent attack: log2 (1 - att) and the ends of its range
         float attSmall = 1.0f, attBig = 1.0f;
+        st::dsp::BlockPolePlan rmsPlan;
     };
 
     CompSettings settings;
@@ -106,6 +109,7 @@ private:
     std::array<StageCoeffs, kMaxStages> coeffs;
     std::array<StageState, kMaxStages> state;
     float detectorDb = -120.0f;
+    bool lastLinkedMono = false;
     std::array<std::vector<float>, kMaxChannels> gains, factors;
 
     std::array<std::vector<float>, kMaxChannels> inputs, levels;   // one stage at a time
@@ -115,7 +119,7 @@ private:
     float coeff (float ms) const noexcept;
     bool isDual (const StageSpec&) const noexcept;
     float ballistics (const StageSpec&, const StageCoeffs&, StageState&, int channel, float target, float optoSlowRel) const noexcept;
-    void runForward (int stage, int numCh, int n) noexcept;
+    void runForward (int stage, int numCh, int n, bool needFactors) noexcept;
     void runFeedback (int numCh, int n) noexcept;
     void runTouchyFeedback (int numCh, int n) noexcept;
     void lightCell (int stage, int numCh, int n) noexcept;

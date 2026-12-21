@@ -48,7 +48,8 @@ private:
                         scHighCut, scBellFreq, scBellGain, scBellQ, quality, bypass;
         void bind (juce::AudioProcessorValueTreeState&);
     } refs;
-    bool prepared = false;
+    st::params::ChangeWatcher watcher { apvts };
+    std::atomic<bool> prepared { false };
 
     void updateEngineSettings() noexcept;
     void parameterChanged (const juce::String&, float) override { triggerAsyncUpdate(); }

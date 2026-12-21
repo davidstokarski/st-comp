@@ -27,6 +27,7 @@ public:
     void reset() noexcept;
     void setSettings (const SidechainSettings&) noexcept;
     void process (float* const* data, int numCh, int n) noexcept;
+    bool isActive() const noexcept;
 
     /** Response (dB) of the side-chain filter at `hz` (UI, tests; any thread). */
     static float magnitudeDb (float hz, const SidechainSettings&, double sampleRate) noexcept;
@@ -39,8 +40,8 @@ private:
     double fs = 48000.0;
     SidechainSettings settings, applied;
     bool dirty = true;
-    std::array<st::dsp::Biquad, 2> lowCut;
-    st::dsp::Biquad bell, highCut;
+    std::array<st::dsp::BlockSectionPlan, 4> plans {};   // 0,1: lowCut, 2: bell, 3: highCut
+    std::array<st::dsp::Double2, 4> s1 {}, s2 {};
     float gain = 1.0f;
 
     static void design (const SidechainSettings&, double fs, st::dsp::BiquadCoeffs (&lc)[2], st::dsp::BiquadCoeffs& bell,

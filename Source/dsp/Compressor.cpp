@@ -44,11 +44,13 @@ namespace
     /** A StageCurve with everything that doesn't depend on the level worked out. */
     struct BlockCurve
     {
-        float threshold, knee, half, slope, floor, width;
+        float threshold, knee, half, invTwoKnee, slope, floor, width, invWidth;
         bool soft;
 
         explicit BlockCurve (const StageCurve& c) noexcept
-            : threshold (c.threshold), knee (c.knee), half (c.knee * 0.5f), slope (c.slope), floor (c.floor), width (c.width), soft (c.knee > 0.01f)
+            : threshold (c.threshold), knee (c.knee), half (c.knee * 0.5f),
+              invTwoKnee (c.knee > 0.01f ? 0.5f / c.knee : 0.0f),
+              slope (c.slope), floor (c.floor), width (c.width), invWidth (1.0f / c.width), soft (c.knee > 0.01f)
         {
             if (c.feedback) { const float b = juce::jmax (-0.96f, slope); slope = b / (1.0f + b); }   // see StageCurve::target()
         }
@@ -56,18 +58,60 @@ namespace
 
     enum class CurveKind { linear, rising, overshoot, upward };
 
+    /** 4-wide SIMD targetFor(). */
+    template <CurveKind kind>
+    inline st::dsp::Float4 targetFor4 (st::dsp::Float4 levelDb, const BlockCurve& c) noexcept
+    {
+        using namespace st::dsp;
+        const Float4 zero = four (0.0f), one = four (1.0f);
+        const Float4 over = kind == CurveKind::upward ? four (c.threshold) - levelDb : levelDb - four (c.threshold);
+        Float4 o;
+        if (c.soft)
+        {
+            const Float4 h = four (c.half);
+            const Float4 t = over + h;
+            const Float4 bend = (t * t) * four (c.invTwoKnee);
+            const Float4 below = ifLarger (over, -h, bend, zero);
+            o = ifLarger (over, h, over, below);
+        }
+        else
+        {
+            o = larger (over, zero);
+        }
+        if constexpr (kind == CurveKind::upward)
+        {
+            const Float4 x = smaller (larger ((levelDb + four (92.0f)) * four (1.0f / 22.0f), zero), one);
+            return four (-c.slope) * o * (x * x * (four (3.0f) - four (2.0f) * x));
+        }
+        else if constexpr (kind == CurveKind::rising)
+        {
+            const Float4 x = smaller (larger (o * four (c.invWidth), zero), one);
+            const Float4 ss = x * x * (four (3.0f) - four (2.0f) * x);
+            return four (c.slope) * o * (four (c.floor) + four (1.0f - c.floor) * ss);
+        }
+        else if constexpr (kind == CurveKind::overshoot)
+        {
+            const Float4 c15 = four (15.0f);
+            return four (c.slope) * (four (1.18f) * smaller (o, c15) + larger (o - c15, zero));
+        }
+        else
+        {
+            return four (c.slope) * o;
+        }
+    }
+
     /** StageCurve::target() without branches on the level: a loop over a block runs four samples at once. */
     template <CurveKind kind>
     inline float targetFor (float levelDb, const BlockCurve& c) noexcept
     {
         const float over = kind == CurveKind::upward ? c.threshold - levelDb : levelDb - c.threshold;
         const float t = over + c.half;
-        const float bend = t * t / (2.0f * c.knee);
+        const float bend = t * t * c.invTwoKnee;
         const float below = over <= -c.half ? 0.0f : bend;
         const float hard = over > 0.0f ? over : 0.0f;
         const float o = c.soft ? (over >= c.half ? over : below) : hard;
-        if constexpr (kind == CurveKind::upward)         return -c.slope * o * smoothstep01 ((levelDb + 92.0f) / 22.0f);
-        else if constexpr (kind == CurveKind::rising)    return c.slope * o * (c.floor + (1.0f - c.floor) * smoothstep01 (o / c.width));
+        if constexpr (kind == CurveKind::upward)         return -c.slope * o * smoothstep01 ((levelDb + 92.0f) * (1.0f / 22.0f));
+        else if constexpr (kind == CurveKind::rising)    return c.slope * o * (c.floor + (1.0f - c.floor) * smoothstep01 (o * c.invWidth));
         else if constexpr (kind == CurveKind::overshoot) return c.slope * (1.18f * juce::jmin (o, 15.0f) + juce::jmax (0.0f, o - 15.0f));
         else                                             return c.slope * o;
     }
@@ -219,6 +263,7 @@ void Compressor::setSettings (const CompSettings& s) noexcept
         c.attBig = 1.0f - std::pow (1.0f - c.att, (float) most);
         c.rel = coeff (release);
         c.rms = coeff (spec.rmsMs);
+        c.rmsPlan.set (1.0 - (double) c.rms, (double) c.rms, 1.0 - (double) c.rms, (double) c.rms);
         c.releaseMs = release;
         // programme-dependent release: a fast stage recovers short peaks, a slow stage holds sustained compression
         c.fastRel = coeff (juce::jmax (10.0f, release * 0.35f));
@@ -326,32 +371,110 @@ void Compressor::StageState::copyFirstChannel() noexcept
 }
 
 /** A stage whose detector hears its input: level, target, ballistics and gain one after the other, each over the whole
-    block. Leaves the stage's gain change in levels[] and its factor in factors[]. */
-void Compressor::runForward (int stage, int numCh, int n) noexcept
+    block. Leaves the stage's gain change in levels[] and (when needFactors) its factor in factors[]. */
+void Compressor::runForward (int stage, int numCh, int n, bool needFactors) noexcept
 {
+    using namespace st::dsp;
     const auto& spec = getStyleInfo (settings.style).stages[(size_t) stage];
     const auto& k = coeffs[(size_t) stage];
     auto& st = state[(size_t) stage];
     const BlockCurve curve (curves[(size_t) stage]);
     const float link = juce::jlimit (0.0f, 1.0f, settings.stereoLink);
-    const float rms = k.rms, blend = spec.rmsBlend;
+    const float blend = spec.rmsBlend;
 
-    for (int c = 0; c < numCh; ++c)
+    const bool hasHold = holdSamples > 0 || st.hold[0] > 0 || (numCh > 1 && st.hold[1] > 0);
+    if (blend > 0.0f)
     {
-        const float* x = inputs[(size_t) c].data();
-        float* l = levels[(size_t) c].data();
-        float m = st.meanSq[(size_t) c];
-        for (int i = 0; i < n; ++i)
+        if (hasHold)
         {
-            m += rms * (x[i] * x[i] - m);
-            if (m < 1.0e-20f) m = 0.0f;
-            l[i] = m;
+            // Keep exact float32 meanSq when hold is active (hard t < g hold comparator is sensitive to 1-ULP double vs float)
+            const float rms = k.rms;
+            for (int c = 0; c < numCh; ++c)
+            {
+                const float* x = inputs[(size_t) c].data();
+                float* l = levels[(size_t) c].data();
+                float m = st.meanSq[(size_t) c];
+                for (int i = 0; i < n; ++i)
+                {
+                    m += rms * (x[i] * x[i] - m);
+                    if (m < 1.0e-20f) m = 0.0f;
+                    l[i] = m;
+                }
+                st.meanSq[(size_t) c] = m;
+            }
         }
-        st.meanSq[(size_t) c] = m;
-        if (blend > 0.0f)
-            for (int i = 0; i < n; ++i) { const float a = std::abs (x[i]); l[i] = a + blend * (std::sqrt (l[i]) - a); }
         else
-            for (int i = 0; i < n; ++i) l[i] = std::abs (x[i]);
+        {
+            for (int c = 0; c < numCh; ++c)
+            {
+                const float* x = inputs[(size_t) c].data();
+                float* l = levels[(size_t) c].data();
+                int i = 0;
+                for (; i + 4 <= n; i += 4) { const Float4 vx = load4 (x + i); store4 (l + i, vx * vx); }
+                for (; i < n; ++i) l[i] = x[i] * x[i];
+            }
+            if (numCh == 2)
+            {
+                double m0 = st.meanSq[0], m1 = st.meanSq[1];
+                k.rmsPlan.processStereo (m0, m1, levels[0].data(), levels[1].data(), n);
+                st.meanSq[0] = m0 < 1.0e-20 ? 0.0f : (float) m0;
+                st.meanSq[1] = m1 < 1.0e-20 ? 0.0f : (float) m1;
+            }
+            else
+            {
+                double m0 = st.meanSq[0];
+                k.rmsPlan.processMono (m0, levels[0].data(), n);
+                st.meanSq[0] = m0 < 1.0e-20 ? 0.0f : (float) m0;
+            }
+        }
+        const Float4 vBlend = four (blend), vZero = four (0.0f);
+        for (int c = 0; c < numCh; ++c)
+        {
+            const float* x = inputs[(size_t) c].data();
+            float* l = levels[(size_t) c].data();
+            int i = 0;
+            for (; i + 4 <= n; i += 4)
+            {
+                const Float4 a = magnitude (load4 (x + i));
+                const Float4 r = squareRoot (larger (load4 (l + i), vZero));
+                store4 (l + i, a + vBlend * (r - a));
+            }
+            for (; i < n; ++i)
+            {
+                const float a = std::abs (x[i]);
+                l[i] = a + blend * (std::sqrt (juce::jmax (0.0f, l[i])) - a);
+            }
+        }
+    }
+    else
+    {
+        // Keep meanSq warm in case of a style switch without writing/sqrt'ing levels[]
+        if (numCh == 2)
+        {
+            double m0 = st.meanSq[0], m1 = st.meanSq[1];
+            k.rmsPlan.advanceStereoSquared (m0, m1, inputs[0].data(), inputs[1].data(), n);
+            st.meanSq[0] = m0 < 1.0e-20 ? 0.0f : (float) m0;
+            st.meanSq[1] = m1 < 1.0e-20 ? 0.0f : (float) m1;
+        }
+        else
+        {
+            const float* x = inputs[0].data();
+            float* l = levels[0].data();
+            int i = 0;
+            for (; i + 4 <= n; i += 4) { const Float4 vx = load4 (x + i); store4 (l + i, vx * vx); }
+            for (; i < n; ++i) l[i] = x[i] * x[i];
+            double m0 = st.meanSq[0];
+            k.rmsPlan.advanceMono (m0, l, n);
+            st.meanSq[0] = m0 < 1.0e-20 ? 0.0f : (float) m0;
+        }
+        for (int c = 0; c < numCh; ++c)
+        {
+            const float* x = inputs[(size_t) c].data();
+            float* l = levels[(size_t) c].data();
+            int i = 0;
+            for (; i + 4 <= n; i += 4) store4 (l + i, magnitude (load4 (x + i)));
+            for (; i < n; ++i) l[i] = std::abs (x[i]);
+        }
     }
 
     int todo = numCh;
@@ -361,40 +484,195 @@ void Compressor::runForward (int stage, int numCh, int n) noexcept
         float* b = levels[1].data();
         if (link >= 1.0f)
         {
-            for (int i = 0; i < n; ++i) a[i] = a[i] > b[i] ? a[i] : b[i];
+            int i = 0;
+            for (; i + 4 <= n; i += 4) store4 (a + i, larger (load4 (a + i), load4 (b + i)));
+            for (; i < n; ++i) a[i] = a[i] > b[i] ? a[i] : b[i];
             if (st.channelsAgree()) todo = 1;
-            else std::copy (a, a + n, b);
+            else std::memcpy (b, a, (size_t) n * sizeof (float));
         }
-        else
-            for (int i = 0; i < n; ++i)
+        else if (link > 0.0f)
+        {
+            const Float4 vLink = four (link);
+            int i = 0;
+            for (; i + 4 <= n; i += 4)
             {
-                const float loudest = a[i] > b[i] ? a[i] : b[i];
-                a[i] = a[i] + link * (loudest - a[i]);
-                b[i] = b[i] + link * (loudest - b[i]);
+                const Float4 va = load4 (a + i), vb = load4 (b + i);
+                const Float4 mx = larger (va, vb);
+                store4 (a + i, va + vLink * (mx - va));
+                store4 (b + i, vb + vLink * (mx - vb));
             }
+            for (; i < n; ++i)
+            {
+                const float mx = a[i] > b[i] ? a[i] : b[i];
+                a[i] += link * (mx - a[i]);
+                b[i] += link * (mx - b[i]);
+            }
+        }
     }
 
+    const Float4 vTiny = four (1.0e-30f), vFloor = four (-120.0f);
     withCurve (curves[(size_t) stage], [&] (auto kind)
+    {
+        constexpr CurveKind ck = decltype (kind)::value;
+        for (int c = 0; c < todo; ++c)
+        {
+            float* l = levels[(size_t) c].data();
+            int i = 0;
+            for (; i + 4 <= n; i += 4)
+            {
+                const Float4 db = larger (quickGainToDb (larger (load4 (l + i), vTiny)), vFloor);
+                store4 (l + i, targetFor4<ck> (db, curve));
+            }
+            for (; i < n; ++i) l[i] = targetFor<ck> (quickGainToDb (l[i]), curve);
+        }
+    });
+
+    // Hoist ballistics configuration branches out of the per-sample loop
+    const bool dual = isDual (spec);
+    const bool holds = holdSamples > 0 || st.hold[0] > 0 || (todo > 1 && st.hold[1] > 0);
+    const bool smooths = k.smooth < 1.0f;
+    if (! holds && ! smooths && ! spec.programmeAttack && spec.release != Release::opto)
+    {
+        if (dual)
+        {
+            const float att = k.att, fRel = k.fastRel, sAtt = k.slowAtt, sRel = k.slowRel;
+            for (int c = 0; c < todo; ++c)
+            {
+                float* l = levels[(size_t) c].data();
+                float g = st.g[(size_t) c], sl = st.slow[(size_t) c];
+                for (int i = 0; i < n; ++i)
+                {
+                    const float t = l[i];
+                    g += (t < g ? att : fRel) * (t - g);
+                    sl += (t < sl ? sAtt : sRel) * (t - sl);
+                    float out = g < sl ? g : sl;
+                    if (std::abs (out) < 1.0e-6f) out = 0.0f;
+                    l[i] = out;
+                }
+                st.g[(size_t) c] = g; st.slow[(size_t) c] = sl; st.out[(size_t) c] = l[n - 1];
+            }
+        }
+        else if (spec.release == Release::classic)
+        {
+            const float att = k.att, rel = k.rel;
+            for (int c = 0; c < todo; ++c)
+            {
+                float* l = levels[(size_t) c].data();
+                float g = st.g[(size_t) c];
+                for (int i = 0; i < n; ++i)
+                {
+                    const float t = l[i];
+                    g += (t < g ? att : rel) * (t - g);
+                    const float out = std::abs (g) < 1.0e-6f ? 0.0f : g;
+                    l[i] = out;
+                }
+                st.g[(size_t) c] = g; st.out[(size_t) c] = l[n - 1];
+            }
+        }
+        else if (spec.release == Release::linear)
+        {
+            const float att = k.att, rate = k.ratePerSample;
+            for (int c = 0; c < todo; ++c)
+            {
+                float* l = levels[(size_t) c].data();
+                float g = st.g[(size_t) c];
+                for (int i = 0; i < n; ++i)
+                {
+                    const float t = l[i];
+                    if (t < g) g += att * (t - g);
+                    else       g = t < g + rate ? t : g + rate;
+                    const float out = std::abs (g) < 1.0e-6f ? 0.0f : g;
+                    l[i] = out;
+                }
+                st.g[(size_t) c] = g; st.out[(size_t) c] = l[n - 1];
+            }
+        }
+        else if (spec.release == Release::pump)
+        {
+            const float att = k.att, rel = k.rel;
+            for (int c = 0; c < todo; ++c)
+            {
+                float* l = levels[(size_t) c].data();
+                float g = st.g[(size_t) c];
+                for (int i = 0; i < n; ++i)
+                {
+                    const float t = l[i];
+                    if (t < g) g += att * (t - g);
+                    else
+                    {
+                        const float speed = juce::jlimit (0.3f, 4.0f, 3.0f / (std::abs (g) + 0.75f));
+                        g += juce::jmin (1.0f, rel * speed) * (t - g);
+                    }
+                    const float out = std::abs (g) < 1.0e-6f ? 0.0f : g;
+                    l[i] = out;
+                }
+                st.g[(size_t) c] = g; st.out[(size_t) c] = l[n - 1];
+            }
+        }
+        else
+        {
+            for (int c = 0; c < todo; ++c)
+            {
+                float* l = levels[(size_t) c].data();
+                for (int i = 0; i < n; ++i) l[i] = ballistics (spec, k, st, c, l[i], 1.0f);
+            }
+        }
+    }
+    else if (dual && smooths && ! spec.programmeAttack && spec.release != Release::opto)
+    {
+        const float att = k.att, fRel = k.fastRel, sAtt = k.slowAtt, sRel = k.slowRel, smC = k.smooth;
+        const int hSamples = holdSamples;
+        for (int c = 0; c < todo; ++c)
+        {
+            float* l = levels[(size_t) c].data();
+            float g = st.g[(size_t) c], sl = st.slow[(size_t) c], sm = st.smooth[(size_t) c], out = st.out[(size_t) c];
+            int h = st.hold[(size_t) c];
+            for (int i = 0; i < n; ++i)
+            {
+                const float t = l[i];
+                const bool attacking = t < g;
+                if (attacking) h = hSamples;
+                else if (h > 0) { --h; l[i] = out; continue; }
+                g += (attacking ? att : fRel) * (t - g);
+                sl += (t < sl ? sAtt : sRel) * (t - sl);
+                sm += smC * ((g < sl ? g : sl) - sm);
+                out = std::abs (sm) < 1.0e-6f ? 0.0f : sm;
+                l[i] = out;
+            }
+            st.g[(size_t) c] = g; st.slow[(size_t) c] = sl; st.smooth[(size_t) c] = sm;
+            st.out[(size_t) c] = out; st.hold[(size_t) c] = h;
+        }
+    }
+    else
     {
         for (int c = 0; c < todo; ++c)
         {
             float* l = levels[(size_t) c].data();
-            for (int i = 0; i < n; ++i) l[i] = targetFor<decltype (kind)::value> (st::dsp::quickGainToDb (l[i]), curve);
+            for (int i = 0; i < n; ++i) l[i] = ballistics (spec, k, st, c, l[i], 1.0f);
         }
-    });
+    }
+
     for (int c = 0; c < todo; ++c)
     {
-        float* l = levels[(size_t) c].data();
-        for (int i = 0; i < n; ++i) l[i] = ballistics (spec, k, st, c, l[i], 1.0f);
-        st::dsp::dbToGain (l, factors[(size_t) c].data(), n);
-        st.prevGain[(size_t) c] = factors[(size_t) c][(size_t) n - 1];
+        const float* l = levels[(size_t) c].data();
+        if (needFactors)
+        {
+            dbToGain (l, factors[(size_t) c].data(), n);
+            st.prevGain[(size_t) c] = factors[(size_t) c][(size_t) n - 1];
+        }
+        else
+        {
+            st.prevGain[(size_t) c] = quickDbToGain (l[n - 1]);
+        }
     }
     if (todo < numCh)
     {
         st.copyFirstChannel();
-        std::copy (levels[0].begin(), levels[0].begin() + n, levels[1].begin());
-        std::copy (factors[0].begin(), factors[0].begin() + n, factors[1].begin());
+        std::memcpy (levels[1].data(), levels[0].data(), (size_t) n * sizeof (float));
+        if (needFactors) std::memcpy (factors[1].data(), factors[0].data(), (size_t) n * sizeof (float));
     }
+    if (stage == 0) lastLinkedMono = (todo < numCh);
+    else            lastLinkedMono = lastLinkedMono && (todo < numCh);
 }
 
 /** A fast attack around a steep feedback curve overshoots from sample to sample: the loop then rings by itself, and the
@@ -422,8 +700,83 @@ namespace
         Float4 m, g, slow, smoothed, out, hold, gain;
     };
 
-    inline Float4 set (float first, float second) noexcept { const float v[4] { first, first, second, second }; return load4 (v); }
-    inline Float4 sides (float left, float right) noexcept { const float v[4] { left, right, left, right }; return load4 (v); }
+    inline Float4 set (float first, float second) noexcept
+    {
+       #if defined (__aarch64__) || defined (__ARM_NEON)
+        return (Float4) vcombine_f32 (vdup_n_f32 (first), vdup_n_f32 (second));
+       #elif defined (ST_SIMD_SSE2)
+        return Float4 (_mm_set_ps (second, second, first, first));
+       #else
+        alignas (16) const float v[4] { first, first, second, second }; return load4 (v);
+       #endif
+    }
+    inline Float4 sides (float left, float right) noexcept
+    {
+       #if defined (__aarch64__) || defined (__ARM_NEON)
+        const float32x2_t p = vset_lane_f32 (right, vdup_n_f32 (left), 1);
+        return (Float4) vcombine_f32 (p, p);
+       #elif defined (ST_SIMD_SSE2)
+        return Float4 (_mm_set_ps (right, left, right, left));
+       #else
+        alignas (16) const float v[4] { left, right, left, right }; return load4 (v);
+       #endif
+    }
+    inline Float4 fastRecip4 (Float4 v) noexcept
+    {
+       #if defined (__aarch64__)
+        float32x4_t x = (float32x4_t) v;
+        float32x4_t e = vrecpeq_f32 (x);
+        e = vmulq_f32 (vrecpsq_f32 (x, e), e);
+        return (Float4) e;
+       #else
+        return four (1.0f) / v;
+       #endif
+    }
+
+    inline Float4 pack4 (float a, float b, float c, float d) noexcept
+    {
+       #if defined (__aarch64__) || defined (__ARM_NEON)
+        float32x2_t lo = vset_lane_f32 (b, vdup_n_f32 (a), 1);
+        float32x2_t hi = vset_lane_f32 (d, vdup_n_f32 (c), 1);
+        return (Float4) vcombine_f32 (lo, hi);
+       #elif defined (ST_SIMD_SSE2)
+        return Float4 (_mm_set_ps (d, c, b, a));
+       #else
+        alignas (16) const float v[4] { a, b, c, d }; return load4 (v);
+       #endif
+    }
+
+    /** Fast scalar feedback target (zero divisions in loop). */
+    template <CurveKind kind>
+    inline float targetScalarFeedback (float levelDb, const BlockCurve& c) noexcept
+    {
+        const float over = levelDb - c.threshold;
+        float o;
+        if (c.soft)
+        {
+            if (over <= -c.half) return 0.0f;
+            if (over >= c.half) o = over;
+            else { const float t = over + c.half; o = t * t * c.invTwoKnee; }
+        }
+        else
+        {
+            if (over <= 0.0f) return 0.0f;
+            o = over;
+        }
+        if constexpr (kind == CurveKind::rising)
+        {
+            const float x = juce::jlimit (0.0f, 1.0f, o * c.invWidth);
+            return c.slope * o * (c.floor + (1.0f - c.floor) * (x * x * (3.0f - 2.0f * x)));
+        }
+        else if constexpr (kind == CurveKind::overshoot)
+        {
+            return c.slope * (1.18f * juce::jmin (o, 15.0f) + juce::jmax (0.0f, o - 15.0f));
+        }
+        else
+        {
+            return c.slope * o;
+        }
+    }
 
     /** Detector level (dB) -> the gain change the stages aim for. `overshoot`: the curve that bends back (one stage only). */
     template <bool overshoot>
@@ -473,6 +826,288 @@ void Compressor::runFeedback (int numCh, int n) noexcept
 {
     const auto& info = getStyleInfo (settings.style);
     const bool two = numStages == 2, stereo = numCh == 2;
+    const bool linked = settings.stereoLink >= 1.0f || ! stereo;
+    const bool holds = holdSamples > 0 || std::any_of (state.begin(), state.begin() + numStages, [] (auto& st) { return st.hold[0] > 0 || st.hold[1] > 0; });
+    const bool smooths = coeffs[0].smooth < 1.0f;
+
+    // ---- Fast single-stage linked scalar-ballistics path (covers Opto, VariMu, FET, Smash, Diode, with or without hold)
+    if (! two && linked && (! stereo || state[0].channelsAgree()))
+    {
+        const auto& spec = info.stages[0];
+        const auto& c = coeffs[0];
+        auto& st = state[0];
+        const BlockCurve curve (curves[0]);
+        const bool opto = spec.release == Release::opto, dual = isDual (spec);
+        const bool useRms = spec.rmsBlend > 0.0f;
+        const float att = c.att;
+        const float rel = opto ? c.optoFastRel : (dual ? c.fastRel : c.rel);
+        const float sAtt = opto ? c.optoSlowAtt : (dual ? c.slowAtt : 0.0f);
+        const float sRel = opto ? coeff (c.releaseMs * (1.0f + st.optoMemory * (settings.autoRelease ? 2.0f : 1.0f))) : (dual ? c.slowRel : 0.0f);
+        const float smC = c.smooth;
+        const float startDb = curve.threshold - (curve.soft ? curve.half : 0.0f);
+        const int hSamples = holdSamples;
+        const float* const x0 = inputs[0].data();
+        const float* const x1 = stereo ? inputs[1].data() : nullptr;
+        float* const tr0 = traces[0][0].data();
+        float* const f0 = factors[0].data();
+        const float gainBefore0 = st.prevGain[0], gainBefore1 = stereo ? st.prevGain[1] : 1.0f;
+
+        auto runSingle = [&] (auto kindTag, auto relTag, auto holdTag, auto smTag) noexcept
+        {
+            constexpr CurveKind ck = decltype (kindTag)::value;
+            constexpr int rm = decltype (relTag)::value;   // 0=classic, 1=opto, 2=dual
+            constexpr bool doHold = decltype (holdTag)::value;
+            constexpr bool doSm = decltype (smTag)::value;
+
+            float g = st.g[0];
+            float slow = rm == 1 ? st.opto[0] : (rm == 2 ? st.slow[0] : 0.0f);
+            float sm = st.smooth[0];
+            float out = st.out[0];
+            int hold = st.hold[0];
+
+            auto step = [&] (float tgt) noexcept -> float
+            {
+                const bool attacking = tgt < g;
+                if constexpr (doHold)
+                {
+                    if (attacking) hold = hSamples;
+                    else if (hold > 0) { --hold; return out; }
+                }
+                g += (attacking ? att : rel) * (tgt - g);
+                float o = g;
+                if constexpr (rm == 1)      { slow += (tgt < slow ? sAtt : sRel) * (tgt - slow); o = 0.5f * (g + slow); }
+                else if constexpr (rm == 2) { slow += (tgt < slow ? sAtt : sRel) * (tgt - slow); o = g < slow ? g : slow; }
+                if constexpr (doSm)         { sm += smC * (o - sm); o = sm; }
+                return o;
+            };
+
+            if (! useRms)
+            {
+                float* const l0 = levels[0].data();
+                if (stereo)
+                {
+                    int j = 0;
+                    for (; j + 4 <= n; j += 4)
+                        store4 (l0 + j, larger (magnitude (load4 (x0 + j)), magnitude (load4 (x1 + j))));
+                    for (; j < n; ++j) l0[j] = juce::jmax (std::abs (x0[j]), std::abs (x1[j]));
+                }
+                else
+                {
+                    int j = 0;
+                    for (; j + 4 <= n; j += 4) store4 (l0 + j, magnitude (load4 (x0 + j)));
+                    for (; j < n; ++j) l0[j] = std::abs (x0[j]);
+                }
+                st::dsp::gainToDb (l0, l0, n, -600.0f);
+                for (int i = 0; i < n; ++i)
+                {
+                    const float lv = l0[i] + out;
+                    const float tgt = lv > startDb ? targetScalarFeedback<ck> (lv, curve) : 0.0f;
+                    out = step (tgt);
+                    tr0[i] = std::abs (out) < 1.0e-6f ? 0.0f : out;
+                }
+            }
+            else
+            {
+                const float gInit = juce::jmax (1.0e-12f, st.prevGain[0]);
+                const float invG2 = 1.0f / (gInit * gInit);
+                const float rms = c.rms, keepS = 1.0f - rms, blend = spec.rmsBlend, peakW = 1.0f - blend;
+                float applied = out;
+
+                if (stereo)
+                {
+                    const Float4 tiny = four (1.0e-30f), one = four (1.0f);
+                    const Float4 vRms = four (rms), vKeep = four (keepS), vPeak = four (peakW), vAvg = four (blend);
+                    const Float4 toDb = four (8.685889638065035f);
+                    Float4 square = pack4 (st.meanSq[0] * invG2, st.meanSq[1] * invG2, 0.0f, 0.0f);
+                    for (int i = 0; i < n; ++i)
+                    {
+                        const Float4 x = pack4 (x0[i], x1[i], 0.0f, 0.0f);
+                        const Float4 power = vRms * (x * x);
+                        const Float4 kept = vKeep * square;
+                        const Float4 guess = power + kept + tiny;
+                        const Float4 root = squareRoot (guess);
+                        const Float4 heard = larger (vPeak * magnitude (x) + vAvg * root, tiny);
+                        const float dz = -0.23025850929940458f * (out - applied);
+                        const float az = std::abs (dz);
+                        float lv;
+                        if (az < 1.0e-7f)
+                        {
+                            square = guess;
+                            const float h0 = lane (heard, 0), h1 = lane (heard, 1);
+                            lv = quickGainToDb (h0 > h1 ? h0 : h1, -120.0f) + out;
+                        }
+                        else if (az < 1.0e-4f)
+                        {
+                            square = guess + kept * four (dz * (1.0f + 0.5f * dz));
+                            const float h0 = lane (heard, 0), h1 = lane (heard, 1);
+                            const float hm = h0 > h1 ? h0 : h1;
+                            const float baseDb = quickGainToDb (hm, -120.0f) + out;
+                            if (baseDb <= startDb - 0.01f)
+                            {
+                                lv = baseDb;
+                            }
+                            else
+                            {
+                                const Float4 f = kept * fastRecip4 (guess);
+                                const Float4 b = (vAvg * root) * fastRecip4 (heard);
+                                const Float4 c1 = four (0.5f * 8.685889638065035f) * f * b;
+                                const Float4 level = (quickGainToDb (heard) + four (out)) + four (dz) * c1;
+                                const float l0 = lane (level, 0), l1 = lane (level, 1);
+                                lv = l0 > l1 ? l0 : l1;
+                            }
+                        }
+                        else if (az < 0.02f)
+                        {
+                            const Float4 z = four (dz);
+                            const Float4 f = kept / guess, b = (vAvg * root) / heard;
+                            const Float4 h1 = four (0.5f) * f * b, f2 = f * f;
+                            const Float4 h2 = b * (four (0.25f) * f - four (0.125f) * f2);
+                            const Float4 h3 = b * (four (1.0f / 12.0f) * f - four (0.125f) * f2 + four (0.0625f) * f2 * f);
+                            const Float4 c1 = toDb * h1, c2 = toDb * (h2 - four (0.5f) * h1 * h1), c3 = toDb * (h3 - h1 * h2 + four (1.0f / 3.0f) * h1 * h1 * h1);
+                            const Float4 level = (quickGainToDb (heard) + four (out)) + z * (c1 + z * (c2 + z * c3));
+                            square = guess + kept * (z * (one + z * (four (0.5f) + z * (four (1.0f / 6.0f) + z * four (1.0f / 24.0f)))));
+                            const float l0 = lane (level, 0), l1 = lane (level, 1);
+                            lv = l0 > l1 ? l0 : l1;
+                        }
+                        else
+                        {
+                            square = power + kept * four (quickExp (dz));
+                            const Float4 h = larger (vPeak * magnitude (x) + vAvg * squareRoot (square), tiny);
+                            const float h0 = lane (h, 0), h1 = lane (h, 1);
+                            lv = quickGainToDb (h0 > h1 ? h0 : h1, -120.0f) + out;
+                        }
+                        applied = out;
+                        const float tgt = lv > startDb ? targetScalarFeedback<ck> (lv, curve) : 0.0f;
+                        out = step (tgt);
+                        tr0[i] = std::abs (out) < 1.0e-6f ? 0.0f : out;
+                    }
+                    const float endG = quickDbToGain (applied), endG2 = endG * endG;
+                    const float m0 = lane (square, 0) * endG2, m1 = lane (square, 1) * endG2;
+                    st.meanSq[0] = m0 < 1.0e-20f ? 0.0f : m0;
+                    st.meanSq[1] = m1 < 1.0e-20f ? 0.0f : m1;
+                }
+                else
+                {
+                    float sq = st.meanSq[0] * invG2;
+                    for (int i = 0; i < n; ++i)
+                    {
+                        const float xi = x0[i], ax = std::abs (xi);
+                        const float pwr = rms * (xi * xi), kpt = keepS * sq, gs = pwr + kpt + 1.0e-30f;
+                        const float dz = -0.23025850929940458f * (out - applied);
+                        const float az = std::abs (dz);
+                        float lv;
+                        if (az < 1.0e-7f)
+                        {
+                            sq = gs;
+                            lv = quickGainToDb (juce::jmax (peakW * ax + blend * std::sqrt (gs), 1.0e-30f), -120.0f) + out;
+                        }
+                        else if (az < 1.0e-4f)
+                        {
+                            sq = gs + kpt * (dz * (1.0f + 0.5f * dz));
+                            const float rt = std::sqrt (gs), hd = juce::jmax (peakW * ax + blend * rt, 1.0e-30f);
+                            const float baseDb = quickGainToDb (hd, -120.0f) + out;
+                            if (baseDb <= startDb - 0.01f) lv = baseDb;
+                            else lv = baseDb + dz * ((0.5f * 8.685889638065035f) * (kpt / gs) * ((blend * rt) / hd));
+                        }
+                        else if (az < 0.02f)
+                        {
+                            const float rt = std::sqrt (gs), hd = juce::jmax (peakW * ax + blend * rt, 1.0e-30f);
+                            const float f = kpt / gs, b = (blend * rt) / hd;
+                            const float h1 = 0.5f * f * b, f2 = f * f;
+                            const float h2 = b * (0.25f * f - 0.125f * f2), h3 = b * ((1.0f / 12.0f) * f - 0.125f * f2 + 0.0625f * f2 * f);
+                            const float c1 = 8.685889638065035f * h1, c2 = 8.685889638065035f * (h2 - 0.5f * h1 * h1);
+                            const float c3 = 8.685889638065035f * (h3 - h1 * h2 + (1.0f / 3.0f) * h1 * h1 * h1);
+                            lv = (quickGainToDb (hd, -120.0f) + out) + dz * (c1 + dz * (c2 + dz * c3));
+                            sq = gs + kpt * (dz * (1.0f + dz * (0.5f + dz * ((1.0f / 6.0f) + dz * (1.0f / 24.0f)))));
+                        }
+                        else
+                        {
+                            sq = pwr + kpt * quickExp (dz);
+                            lv = quickGainToDb (juce::jmax (peakW * ax + blend * std::sqrt (sq), 1.0e-30f), -120.0f) + out;
+                        }
+                        applied = out;
+                        const float tgt = lv > startDb ? targetScalarFeedback<ck> (lv, curve) : 0.0f;
+                        out = step (tgt);
+                        tr0[i] = std::abs (out) < 1.0e-6f ? 0.0f : out;
+                    }
+                    const float endG = quickDbToGain (applied);
+                    const float m0 = sq * (endG * endG);
+                    st.meanSq[0] = m0 < 1.0e-20f ? 0.0f : m0;
+                }
+            }
+
+            const float outClean = std::abs (out) < 1.0e-6f ? 0.0f : out;
+            st.g[0] = g;
+            if constexpr (rm == 1)      st.opto[0] = slow;
+            else if constexpr (rm == 2) st.slow[0] = slow;
+            st.smooth[0] = sm;
+            st.out[0] = outClean;
+            st.hold[0] = hold;
+            st.prevGain[0] = quickDbToGain (outClean);
+            if (stereo) st.copyFirstChannel();
+        };
+
+        auto dispatchSm = [&] (auto kindTag, auto relTag, auto holdTag) noexcept
+        {
+            if (smooths) runSingle (kindTag, relTag, holdTag, std::true_type());
+            else         runSingle (kindTag, relTag, holdTag, std::false_type());
+        };
+        auto dispatchHold = [&] (auto kindTag, auto relTag) noexcept
+        {
+            if (holds) dispatchSm (kindTag, relTag, std::true_type());
+            else       dispatchSm (kindTag, relTag, std::false_type());
+        };
+        auto dispatchRel = [&] (auto kindTag) noexcept
+        {
+            if (opto)      dispatchHold (kindTag, std::integral_constant<int, 1>());
+            else if (dual) dispatchHold (kindTag, std::integral_constant<int, 2>());
+            else           dispatchHold (kindTag, std::integral_constant<int, 0>());
+        };
+        withCurve (curves[0], dispatchRel);
+        if (opto)
+        {
+            const float dt = (float) (1.0 / fs), charge = dt * (1.0f / 12.0f), decay = dt * 0.25f;
+            float memory = st.optoMemory;
+            for (int i = 0; i < n; ++i)
+            {
+                const float depth = std::abs (tr0[i]);
+                memory += (depth > 2.0f ? depth * charge : 0.0f) - memory * decay;
+                memory = juce::jlimit (0.0f, 3.0f, memory);
+            }
+            st.optoMemory = memory;
+        }
+        st::dsp::dbToGain (tr0, f0, n);
+        if (! useRms)
+        {
+            // Keep meanSq warm for style switching
+            auto keepAvg = [&] (int ch, const float* x, float gainB) noexcept
+            {
+                float* const pwr = levels[(size_t) ch].data();
+                const float first = x[0] * gainB;
+                pwr[0] = first * first;
+                int i = 1;
+                for (; i + 4 <= n; i += 4)
+                {
+                    const Float4 y = load4 (x + i) * load4 (f0 + i - 1);
+                    store4 (pwr + i, y * y);
+                }
+                for (; i < n; ++i) { const float y = x[i] * f0[i - 1]; pwr[i] = y * y; }
+                double m = st.meanSq[(size_t) ch];
+                c.rmsPlan.advanceMono (m, pwr, n);
+                st.meanSq[(size_t) ch] = m < 1.0e-20 ? 0.0f : (float) m;
+            };
+            keepAvg (0, x0, gainBefore0);
+            if (stereo) keepAvg (1, x1, gainBefore1);
+        }
+        if (stereo)
+        {
+            std::memcpy (traces[0][1].data(), tr0, (size_t) n * sizeof (float));
+            std::memcpy (factors[1].data(), f0, (size_t) n * sizeof (float));
+        }
+        lastLinkedMono = stereo;
+        return;
+    }
+
     constexpr float never = 1.0e30f;
 
     Lanes k;
@@ -504,10 +1139,11 @@ void Compressor::runFeedback (int numCh, int n) noexcept
     }
     auto gather = [&] (auto&& value)
     {
-        float v[4] {};
-        for (int s = 0; s < numStages; ++s)
-            for (int c = 0; c < numCh; ++c) v[2 * s + c] = value (state[(size_t) s], info.stages[(size_t) s], (size_t) c);
-        return load4 (v);
+        const float v0 = value (state[0], info.stages[0], 0);
+        const float v1 = stereo ? value (state[0], info.stages[0], 1) : 0.0f;
+        const float v2 = two ? value (state[1], info.stages[1], 0) : 0.0f;
+        const float v3 = (two && stereo) ? value (state[1], info.stages[1], 1) : 0.0f;
+        return pack4 (v0, v1, v2, v3);
     };
     auto second = [&] (StageState& st, const StageSpec& spec) -> std::array<float, kMaxChannels>* { return spec.release == Release::opto ? &st.opto : isDual (spec) ? &st.slow : nullptr; };
     k.m = gather ([] (auto& st, auto&, size_t c) { return st.meanSq[c]; });
@@ -519,9 +1155,6 @@ void Compressor::runFeedback (int numCh, int n) noexcept
     k.gain = gather ([] (auto& st, auto&, size_t c) { return st.prevGain[c]; });
 
     const Float4 gainBefore = k.gain;
-    const bool holds = holdSamples > 0 || std::any_of (state.begin(), state.begin() + numStages, [] (auto& st) { return st.hold[0] > 0 || st.hold[1] > 0; });
-    const bool smooths = coeffs[0].smooth < 1.0f;
-    const bool linked = settings.stereoLink >= 1.0f || ! stereo;
     const bool peaks = ! two && info.stages[0].rmsBlend <= 0.0f && linked;
     const bool average = linked && ! peaks && (! two || info.stages[1].rmsBlend <= 0.0f);
     const float* const x0 = inputs[0].data();
@@ -537,11 +1170,15 @@ void Compressor::runFeedback (int numCh, int n) noexcept
             // the level is the input's plus the gain, all in dB: no detour through factors
             float* const l0 = levels[0].data();
             float* const l1 = levels[1].data();
-            for (int i = 0; i < n; ++i) l0[i] = std::abs (x0[i]);
+            int j = 0;
+            for (; j + 4 <= n; j += 4) store4 (l0 + j, magnitude (load4 (x0 + j)));
+            for (; j < n; ++j) l0[j] = std::abs (x0[j]);
             st::dsp::gainToDb (l0, l0, n, -600.0f);
             if (stereo)
             {
-                for (int i = 0; i < n; ++i) l1[i] = std::abs (x1[i]);
+                j = 0;
+                for (; j + 4 <= n; j += 4) store4 (l1 + j, magnitude (load4 (x1 + j)));
+                for (; j < n; ++j) l1[j] = std::abs (x1[j]);
                 st::dsp::gainToDb (l1, l1, n, -600.0f);
             }
             else std::fill_n (l1, n, -600.0f);
@@ -554,26 +1191,25 @@ void Compressor::runFeedback (int numCh, int n) noexcept
         }
         else if (average)
         {
-            /*  The detector's mean square m hears the gain of every sample, so log, root and exponential would all lie between
-                one sample and the next. Instead it is kept in units of the input: M = m / gain^2. Then the level is, in dB,
-
-                    gain + dB ((1 - b) |x| + b sqrt (M)),    M = r x^2 + (1 - r) M' exp (z),    z = -2 (the gain's last step in nepers)
-
-                and everything except z is known a sample early. The gain moves by hundredths of a dB per sample, so z is tiny and
-                a third-order series around 0 is exact to the last digit; a bigger step takes the long way. */
             const Float4 one = four (1.0f), tiny = four (1.0e-30f), keep1 = one - q.rms;
             const Float4 toNepers = four (-0.23025850929940458f), toDb = four (8.685889638065035f);
             float* const loud0 = levels[0].data();
             float* const loud1 = levels[1].data();
             if (two)                                         // the second stage hears peaks: its level needs no root, and its logarithm can be had in advance
             {
-                for (int i = 0; i < n; ++i) { loud0[i] = std::abs (x0[i]); loud1[i] = std::abs (x1[i]); }
+                int j = 0;
+                for (; j + 4 <= n; j += 4)
+                {
+                    store4 (loud0 + j, magnitude (load4 (x0 + j)));
+                    store4 (loud1 + j, magnitude (load4 (x1 + j)));
+                }
+                for (; j < n; ++j) { loud0[j] = std::abs (x0[j]); loud1[j] = std::abs (x1[j]); }
                 st::dsp::gainToDb (loud0, loud0, n, -600.0f);
                 st::dsp::gainToDb (loud1, loud1, n, -600.0f);
             }
             const int last = two ? n : n - 1;
             Lanes before = q;
-            Float4 square = q.m / (q.gain * q.gain), applied = q.out, appliedBefore = applied;
+            Float4 square = q.m / larger (q.gain * q.gain, four (1.0e-24f)), applied = q.out, appliedBefore = applied;
             for (int i = 0; i <= last; ++i)
             {
                 const int now = juce::jmin (i, n - 1), past = juce::jmax (0, i - 1);
@@ -583,7 +1219,20 @@ void Compressor::runFeedback (int numCh, int n) noexcept
                 const Float4 u = q.out, step = toNepers * (u - applied), z = two ? firstPairs (step, four (0.0f)) : step;
                 const Float4 handedOn = sides (loud0[past], loud1[past]) + u;       // lanes 0 and 1: the second stage's input
                 Float4 level;
-                if (largest (magnitude (z)) < 0.02f)
+                const float maxZ = largest (magnitude (z));
+                if (maxZ < 1.0e-7f)
+                {
+                    square = guess;
+                    level = quickGainToDb (heard) + u;
+                }
+                else if (maxZ < 1.0e-4f)
+                {
+                    const Float4 f = kept * fastRecip4 (guess), b = (k.average * root) * fastRecip4 (heard);
+                    const Float4 c1 = four (0.5f * 8.685889638065035f) * f * b;
+                    level = (quickGainToDb (heard) + u) + z * c1;
+                    square = guess + kept * (z * (one + four (0.5f) * z));
+                }
+                else if (maxZ < 0.02f)
                 {
                     const Float4 f = kept / guess, b = k.average * root / heard;
                     const Float4 h1 = four (0.5f) * f * b, f2 = f * f;
@@ -680,10 +1329,15 @@ void Compressor::runFeedback (int numCh, int n) noexcept
         float* const power = levels[ci].data();
         const float first = x[0] * gain;
         power[0] = first * first;
-        for (int i = 1; i < n; ++i) { const float y = x[i] * f[i - 1]; power[i] = y * y; }
+        int i = 1;
+        for (; i + 4 <= n; i += 4)
+        {
+            const Float4 y = load4 (x + i) * load4 (f + i - 1);
+            store4 (power + i, y * y);
+        }
+        for (; i < n; ++i) { const float y = x[i] * f[i - 1]; power[i] = y * y; }
         double m = state[(size_t) s].meanSq[ci];
-        const double r = coeffs[(size_t) s].rms;
-        BlockPole { 1.0 - r, r, 1.0, 0.0 }.process (m, power, n);
+        coeffs[(size_t) s].rmsPlan.advanceMono (m, power, n);
         state[(size_t) s].meanSq[ci] = m < 1.0e-20 ? 0.0f : (float) m;
     };
     if (! peaks)
@@ -715,11 +1369,12 @@ void Compressor::lightCell (int stage, int numCh, int n) noexcept
     const float* a = traces[(size_t) stage][0].data();
     const float* b = traces[(size_t) stage][(size_t) (numCh - 1)].data();
     const float dt = (float) (1.0 / fs);
+    const float charge = dt * (1.0f / 12.0f), decay = dt * 0.25f;
     float memory = state[(size_t) stage].optoMemory;
     for (int i = 0; i < n; ++i)
     {
         const float depth = juce::jmax (std::abs (a[i]), std::abs (b[i]));
-        memory += dt * (depth > 2.0f ? depth / 12.0f : 0.0f) - dt * memory / 4.0f;
+        memory += (depth > 2.0f ? depth * charge : 0.0f) - memory * decay;
         memory = juce::jlimit (0.0f, 3.0f, memory);
     }
     state[(size_t) stage].optoMemory = memory;
@@ -730,9 +1385,13 @@ void Compressor::runTouchyFeedback (int numCh, int n) noexcept
 {
     const auto& info = getStyleInfo (settings.style);
     const float link = juce::jlimit (0.0f, 1.0f, settings.stereoLink);
-    std::array<float, kMaxStages> optoSlowRel {};
+    std::array<float, kMaxStages> optoSlowRel {}, startLin {};
     for (int s = 0; s < numStages; ++s)
+    {
         optoSlowRel[(size_t) s] = coeff (coeffs[(size_t) s].releaseMs * (1.0f + state[(size_t) s].optoMemory * (settings.autoRelease ? 2.0f : 1.0f)));
+        const auto& c = curves[(size_t) s];
+        startLin[(size_t) s] = c.upward ? 1.0e30f : st::dsp::dbToGain (c.threshold - (c.knee > 0.01f ? c.knee * 0.5f : 0.0f));
+    }
 
     auto states = state;                                      // of its own, so that it can stay in registers
     for (int i = 0; i < n; ++i)
@@ -742,7 +1401,9 @@ void Compressor::runTouchyFeedback (int numCh, int n) noexcept
         {
             const auto& spec = info.stages[(size_t) s];
             const auto& k = coeffs[(size_t) s];
+            const auto& cv = curves[(size_t) s];
             auto& st = states[(size_t) s];
+            const float slin = startLin[(size_t) s];
             float lin[kMaxChannels] {}, maxLin = 0.0f;
             for (int c = 0; c < numCh; ++c)
             {
@@ -756,9 +1417,10 @@ void Compressor::runTouchyFeedback (int numCh, int n) noexcept
             for (int c = 0; c < numCh; ++c)
             {
                 const float l = lin[c] + link * (maxLin - lin[c]);
-                const float out = ballistics (spec, k, st, c, curves[(size_t) s].target (st::dsp::gainToDb (l, -120.0f)), optoSlowRel[(size_t) s]);
+                const float tgt = (cv.upward || l > slin) ? cv.target (st::dsp::gainToDb (l, -120.0f)) : 0.0f;
+                const float out = ballistics (spec, k, st, c, tgt, optoSlowRel[(size_t) s]);
                 traces[(size_t) s][(size_t) c][(size_t) i] = out;
-                st.prevGain[(size_t) c] = st::dsp::dbToGain (out);
+                st.prevGain[(size_t) c] = out != 0.0f ? st::dsp::dbToGain (out) : 1.0f;
                 in[c] *= st.prevGain[(size_t) c];
             }
         }
@@ -771,6 +1433,7 @@ void Compressor::runTouchyFeedback (int numCh, int n) noexcept
 
 void Compressor::computeGain (const float* const* detector, int numCh, int n) noexcept
 {
+    using namespace st::dsp;
     numCh = juce::jlimit (1, kMaxChannels, numCh);
     n = juce::jmin (n, (int) gains[0].size());
     if (n <= 0) return;
@@ -778,56 +1441,111 @@ void Compressor::computeGain (const float* const* detector, int numCh, int n) no
     float peakIn = 0.0f;
     for (int c = 0; c < numCh; ++c)
     {
-        std::copy (detector[c], detector[c] + n, inputs[(size_t) c].begin());
-        std::fill_n (gains[(size_t) c].begin(), n, 0.0f);
-        peakIn = juce::jmax (peakIn, st::dsp::peakOf (detector[c], n));
+        std::memcpy (inputs[(size_t) c].data(), detector[c], (size_t) n * sizeof (float));
+        peakIn = juce::jmax (peakIn, peakOf (detector[c], n));
     }
+    lastLinkedMono = false;
 
+    const bool limited = settings.rangeDb < limits::rangeUnlimited;
     if (curves[0].feedback)
     {
         if (loopIsTouchy (0) || (numStages == 2 && loopIsTouchy (1))) runTouchyFeedback (numCh, n);
         else                                                          runFeedback (numCh, n);
-        for (int c = 0; c < numCh; ++c)
+        const int todoCh = lastLinkedMono ? 1 : numCh;
+        for (int c = 0; c < todoCh; ++c)
         {
             float* total = gains[(size_t) c].data();
-            for (int s = 0; s < numStages; ++s)
+            std::memcpy (total, traces[0][(size_t) c].data(), (size_t) n * sizeof (float));
+            if (numStages > 1)
             {
-                const float* t = traces[(size_t) s][(size_t) c].data();
-                if (s == 0) std::copy (t, t + n, total);
-                else for (int i = 0; i < n; ++i) total[i] += t[i];
+                const float* t = traces[1][(size_t) c].data();
+                int i = 0;
+                for (; i + 4 <= n; i += 4) store4 (total + i, load4 (total + i) + load4 (t + i));
+                for (; i < n; ++i) total[i] += t[i];
             }
         }
+        if (lastLinkedMono && numCh == 2)
+            std::memcpy (gains[1].data(), gains[0].data(), (size_t) n * sizeof (float));
     }
     else
+    {
         for (int s = 0; s < numStages; ++s)
         {
-            runForward (s, numCh, n);
-            for (int c = 0; c < numCh; ++c)
+            const bool needFactors = (s + 1 < numStages) || (! limited && numStages == 1);
+            runForward (s, numCh, n, needFactors);
+            const int todoCh = (numStages == 1 && lastLinkedMono) ? 1 : numCh;
+            for (int c = 0; c < todoCh; ++c)
             {
                 float* total = gains[(size_t) c].data();
                 const float* l = levels[(size_t) c].data();
-                for (int i = 0; i < n; ++i) total[i] += l[i];
-                if (s + 1 < numStages)   // the next stage hears this stage's output
+                if (s == 0) std::memcpy (total, l, (size_t) n * sizeof (float));
+                else
+                {
+                    int i = 0;
+                    for (; i + 4 <= n; i += 4) store4 (total + i, load4 (total + i) + load4 (l + i));
+                    for (; i < n; ++i) total[i] += l[i];
+                }
+            }
+            if (s + 1 < numStages)   // the next stage hears this stage's output
+            {
+                for (int c = 0; c < numCh; ++c)
                 {
                     float* x = inputs[(size_t) c].data();
                     const float* f = factors[(size_t) c].data();
-                    for (int i = 0; i < n; ++i) x[i] *= f[i];
+                    int i = 0;
+                    for (; i + 4 <= n; i += 4) store4 (x + i, load4 (x + i) * load4 (f + i));
+                    for (; i < n; ++i) x[i] *= f[i];
                 }
             }
         }
+        if (numStages == 1 && lastLinkedMono && numCh == 2)
+            std::memcpy (gains[1].data(), gains[0].data(), (size_t) n * sizeof (float));
+    }
 
-    if (settings.rangeDb < limits::rangeUnlimited)
-        for (int c = 0; c < numCh; ++c)
-            for (int i = 0; i < n; ++i) gains[(size_t) c][(size_t) i] = limitRange (gains[(size_t) c][(size_t) i], settings.rangeDb);
-    if (settings.rangeDb < limits::rangeUnlimited || numStages != 1)
-        for (int c = 0; c < numCh; ++c) st::dsp::dbToGain (gains[(size_t) c].data(), factors[(size_t) c].data(), n);
+    if (limited)
+    {
+        const float r = juce::jmax (0.0f, settings.rangeDb);
+        const int todoCh = lastLinkedMono ? 1 : numCh;
+        if (r <= 0.0f)
+        {
+            for (int c = 0; c < todoCh; ++c) std::fill_n (gains[(size_t) c].begin(), n, 0.0f);
+        }
+        else
+        {
+            const Float4 vr = four (r), zero = four (0.0f), one = four (1.0f);
+            const Float4 half = four (0.5f), kInv = four (0.5f / 1.5f), vk = four (1.5f);
+            for (int c = 0; c < todoCh; ++c)
+            {
+                float* g = gains[(size_t) c].data();
+                int i = 0;
+                for (; i + 4 <= n; i += 4)
+                {
+                    const Float4 vg = load4 (g + i);
+                    const Float4 ag = magnitude (vg);
+                    const Float4 h = smaller (larger (half + kInv * (vr - ag), zero), one);
+                    const Float4 sm = vr + (ag - vr) * h - vk * h * (one - h);
+                    store4 (g + i, ifLarger (zero, vg, -sm, sm));
+                }
+                for (; i < n; ++i) g[i] = limitRange (g[i], r);
+            }
+        }
+        if (lastLinkedMono && numCh == 2)
+            std::memcpy (gains[1].data(), gains[0].data(), (size_t) n * sizeof (float));
+    }
+    if (limited || numStages != 1)
+    {
+        const int todoCh = lastLinkedMono ? 1 : numCh;
+        for (int c = 0; c < todoCh; ++c) dbToGain (gains[(size_t) c].data(), factors[(size_t) c].data(), n);
+        if (lastLinkedMono && numCh == 2)
+            std::memcpy (factors[1].data(), factors[0].data(), (size_t) n * sizeof (float));
+    }
 
     for (int c = numCh; c < kMaxChannels; ++c)
     {
-        std::copy (gains[0].begin(), gains[0].begin() + n, gains[(size_t) c].begin());
-        std::copy (factors[0].begin(), factors[0].begin() + n, factors[(size_t) c].begin());
+        std::memcpy (gains[(size_t) c].data(), gains[0].data(), (size_t) n * sizeof (float));
+        std::memcpy (factors[(size_t) c].data(), factors[0].data(), (size_t) n * sizeof (float));
     }
-    detectorDb = st::dsp::gainToDb (peakIn, -120.0f);
+    detectorDb = gainToDb (peakIn, -120.0f);
 }
 
 } // namespace stcomp
