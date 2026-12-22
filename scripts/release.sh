@@ -14,6 +14,7 @@ PRODUCT="ST Comp"
 SLUG="ST-Comp"
 TARGET="STCOMP"
 VERSION="$(sed -nE 's/^project\([A-Za-z]+ VERSION ([0-9.]+).*/\1/p' CMakeLists.txt | head -1)"
+MIN_MACOS="11.0"
 UPLOAD=1
 [[ "${1:-}" == "--no-upload" ]] && UPLOAD=0
 
@@ -23,7 +24,7 @@ STAGE="$DIST/$PRODUCT $VERSION"
 
 echo "==> Building $PRODUCT $VERSION (universal)"
 cmake -S . -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-      -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+      -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET="$MIN_MACOS" \
       -DST_BUILD_STANDALONE=OFF -DST_COPY_AFTER_BUILD=OFF > /dev/null
 cmake --build "$BUILD" --target "${TARGET}_VST3" "${TARGET}_AU"
 
@@ -31,9 +32,12 @@ ART="$BUILD/${TARGET}_artefacts/Release"
 VST3="$ART/VST3/$PRODUCT.vst3"
 AU="$ART/AU/$PRODUCT.component"
 
-echo "==> Checking architectures"
-lipo -info "$VST3/Contents/MacOS/$PRODUCT"
-lipo -info "$AU/Contents/MacOS/$PRODUCT"
+echo "==> Checking architectures and the minimum macOS"
+while read -r bin; do
+    lipo "$bin" -verify_arch arm64 x86_64 || { echo "not universal: $bin" >&2; exit 1; }
+    needs="$(vtool -show-build "$bin" | awk '$1 == "minos" { print $2 }' | sort -u)"
+    [[ "$needs" == "$MIN_MACOS" ]] || { echo "needs macOS $needs, not $MIN_MACOS: $bin (delete build-release and try again)" >&2; exit 1; }
+done < <(find "$VST3" "$AU" -type f -exec sh -c 'file -b "$1" | grep -q Mach-O' _ {} \; -print)
 
 echo "==> Staging"
 rm -rf "$STAGE"
