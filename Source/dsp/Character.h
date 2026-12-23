@@ -4,13 +4,13 @@
 namespace stcomp
 {
 
-/** Post-compression colour, run at the oversampled rate:
+/** Post-compression colour, run at the oversampled rate and made of the shell's analog parts (st_shell/dsp/Analog.h):
     1. style colour: the harmonics the selected style's circuit adds, growing with gain reduction
        (y = x + c (f(x) - x), tiny at 0 dB GR; even = tube, odd = symmetric, diode = asymmetric bridge),
-    2. Character + Drive: Tube (asymmetric, even), Diode (harder, asymmetric), Tape (soft, symmetric, HF roll-off
-       with drive), Transformer (lows driven harder, then restored), Bright (highs driven harder, a little left
-       on). The drive is normalised so a -6 dBFS peak keeps its level: more drive = denser, louder body with held
-       peaks. Clean = no drive stage.
+    2. Character + Drive: Tube (a triode whose resting point moves: even harmonics that grow into the note), Diode
+       (logarithmic, asymmetric), Tape (magnetic coating: loud highs give way first), Transformer (a core that the lows
+       saturate), Bright (highs driven harder, a little left on). The drive is normalised so a -6 dBFS peak keeps its
+       level: more drive = denser, louder body with held peaks. Clean = no drive stage.
     A DC blocker follows (asymmetric curves add DC). Audio thread only after prepare(). */
 class CharacterStage
 {
@@ -38,13 +38,17 @@ public:
 private:
     static constexpr int kPiece = 128;   // samples worked on at a time
 
+    using Colour = st::dsp::analog::Colour;
     double fs = 48000.0;
-    st::dsp::OnePole tapeLp, xfmrPre, xfmrPost;
+    std::array<Colour, kMaxChannels> styleColour, driveColour;
+    Harmonics styleHarmonics = Harmonics::none;         // what styleColour is running (none: it starts at rest)
+    st::dsp::OnePole tapeLp;
     st::dsp::Biquad brightPre, brightPost;
     st::dsp::DcBlocker dc;
     float lastTapeHz = -1.0f;
     float lastDrive = -1.0f, cachedG = 1.0f, cachedNorm = 1.0f, cachedWet = 0.0f;
     int lastCharacter = -1;
+    bool driveRuns = false;
 };
 
 } // namespace stcomp

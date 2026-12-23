@@ -52,7 +52,8 @@ every style. The tests check this for every style.
 - **Threshold** (also the dashed line in the display; drag it), **Ratio**, **Knee**, **Range**
 - **Attack**, **Release** with **Auto** (programme-dependent), **Hold**, **Lookahead** (0 to 20 ms, adds latency)
 - **Character**: Clean, Tube, Diode, Tape, Transformer or Bright, with **Drive**. It runs after the compressor,
-  oversampled, on top of the harmonics each style adds by itself.
+  oversampled, on top of the harmonics each style adds by itself. Tube, Diode, Tape and Transformer are analog models:
+  Tube grows even harmonics into the note, Tape gives way at loud highs first, Transformer works hardest on the lows.
 - **Mix** (parallel compression, latency aligned), **Output** with **Auto Gain**
 - **Side Chain** (button on the panel): side-chain level, a 24 dB/oct low cut, a bell, a 12 dB/oct high cut (drag
   them on the side-chain spectrum), **External** side-chain input, **Listen** to what the detector hears, and **Link**.
