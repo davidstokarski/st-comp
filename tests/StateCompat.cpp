@@ -39,6 +39,17 @@ constexpr double kPlainTolerance = 2.0e-6;
 // This engine built for arm64 without fused multiply-add (as on other CPUs) is -130 dB off at most.
 // The engine has become faster since the references were made and rounds differently, so this counts on every CPU.
 constexpr double kSoundToleranceDb = -90.0;
+// The colour stage was rebuilt on analog models after 0.1.1 and is meant to sound different: where it runs, a session
+// keeps its loudness (dB over the kept samples); where it doesn't, the samples themselves, as ever.
+// The test signal is loud white noise: at most 1.9 dB there, about 1 dB with music. Driven tape gives up more of it (4.1 dB): loud
+// highs are what a coating holds least, and white noise is nearly all highs.
+constexpr double kLoudnessToleranceDb = 2.0, kTapeLoudnessToleranceDb = 5.0;
+bool isTape (const juce::String& render) { return render == "style03" || render == "style09"; }
+bool uncoloured (const juce::String& render)
+{
+    static const juce::StringArray names { "default", "dense", "listen", "style00", "style06", "mix3" };
+    return names.contains (render);
+}
 
 const char* const versions[] = { "0.1.0", "0.1.1" };
 
@@ -699,6 +710,18 @@ compat::Rendered render (const compat::RenderSpec& spec, const juce::MemoryBlock
 }
 
 /** The same samples come out as from the released binary: every block on the same CPU type, else the kept pieces closely. */
+/** The difference of two renders in dB against the first. */
+double difference (const std::vector<float>& a, const std::vector<float>& b)
+{
+    double sum = 0.0, diff = 0.0;
+    for (size_t i = 0; i < juce::jmin (a.size(), b.size()); ++i)
+    {
+        sum += (double) a[i] * a[i];
+        diff += ((double) b[i] - a[i]) * ((double) b[i] - a[i]);
+    }
+    return a.size() != b.size() ? 999.0 : diff > 0.0 ? 10.0 * std::log10 (diff / juce::jmax (1.0e-20, sum)) : -999.0;
+}
+
 void testSound (const Released& rel)
 {
     std::cout << "  sound (with a tolerance)\n";
@@ -716,6 +739,7 @@ void testSound (const Released& rel)
         check (enough, juce::String (spec.name) + ": samples of the reference");
         if (! enough) continue;
 
+        std::vector<float> other;   // the same session from the other version, window closed
         for (auto* v : versions)
         {
             const bool editorOpen = juce::String (v) == "0.1.1";   // an open window must not change the sound either
@@ -728,9 +752,13 @@ void testSound (const Released& rel)
             check (sameLength, what + ": length of the reference");
             if (! sameLength) continue;
 
-            double sum = 0.0, diff = 0.0;
+            if (! other.empty() && ! spec.automation) check (difference (other, now.kept) < kSoundToleranceDb, what + " sounds the same as from the other version: " + juce::String (difference (other, now.kept), 1) + " dB off");
+            other = now.kept;
+
+            double sum = 0.0, diff = 0.0, power = 0.0;
             for (size_t i = 0; i < length; ++i)
             {
+                power += (double) now.kept[i] * now.kept[i];
                 sum += (double) old[i] * old[i];
                 diff += ((double) now.kept[i] - old[i]) * ((double) now.kept[i] - old[i]);
             }
@@ -746,8 +774,10 @@ void testSound (const Released& rel)
             blocks += compat::kRenderBlocks;
             const auto result = juce::String (same) + " of " + juce::String (compat::kRenderBlocks) + " blocks identical"
                                 + (first >= 0 ? ", first difference in block " + juce::String (first) + ", kept samples " + juce::String (db, 1) + " dB off" : juce::String());
-            std::cout << "    " << what << ": " << result << "\n";
-            check (db < kSoundToleranceDb, what + " sounds as before: " + result);
+            std::cout << "    " << what << ": " << result << ", level " << juce::String (10.0 * std::log10 (juce::jmax (1.0e-20, power) / juce::jmax (1.0e-20, sum)), 2) << " dB\n";
+            const double level = 10.0 * std::log10 (juce::jmax (1.0e-20, power) / juce::jmax (1.0e-20, sum));
+            if (uncoloured (spec.name)) check (db < kSoundToleranceDb, what + " sounds as before: " + result);
+            else                        check (std::abs (level) < (isTape (spec.name) ? kTapeLoudnessToleranceDb : kLoudnessToleranceDb), what + " is as loud as before: " + juce::String (level, 2) + " dB");
         }
     }
     comparisons += blocks;
@@ -865,7 +895,7 @@ struct OldAu
 };
 
 /** Side by side with the released versions: the same files saved, sessions of this build open there as they were (going back),
-    and random settings sound the same in both. Needs dist/. */
+    and random settings are as loud in both. Needs dist/. */
 void testOldBinaries (const Released& rel)
 {
     for (auto* v : versions)
@@ -939,7 +969,7 @@ void testOldBinaries (const Released& rel)
         // random settings of everything but Bypass and Listen, the same session in both. The AU always has a side chain, silent here.
         const compat::RenderSpec spec { "random", "", 48000.0, 512, 2, 2, true, false };
         juce::Random random (4711);
-        Tally sound (juce::String (v) + " and this build sound the same with random settings"), latencies (juce::String (v) + " and this build report the same latency with random settings");
+        Tally sound (juce::String (v) + " and this build are as loud with random settings"), latencies (juce::String (v) + " and this build report the same latency with random settings");
         int silent = 0;
         for (int i = 0; i < 40; ++i)
         {
@@ -957,7 +987,10 @@ void testOldBinaries (const Released& rel)
             const auto name = "setting " + juce::String (i);
             latencies.isNear (latency, old.latency(), 0.0, name);
             if (was.peak < 1.0e-4f) ++silent;
-            for (size_t k = 0; k < now.kept.size(); ++k) sound.isNear (now.kept[k], was.kept[k], 1.0e-3 * juce::jmax (1.0f, was.peak), name);
+            // most styles have a colour of their own: loudness, as in testSound
+            auto loudness = [] (const std::vector<float>& x) { double sum = 1.0e-12; for (auto y : x) sum += (double) y * y; return 10.0 * std::log10 (sum); };
+            const bool tape = (stcomp::Character) juce::roundToInt (p.apvts.getRawParameterValue ("character")->load()) == stcomp::Character::tape;
+            sound.isNear (loudness (now.kept), loudness (was.kept), tape ? kTapeLoudnessToleranceDb : kLoudnessToleranceDb, name);
         }
         check (silent == 0, "the random settings can be heard");
     }

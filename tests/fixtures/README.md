@@ -34,6 +34,10 @@ Two instances, VST3 and AU, 0.1.0 and 0.1.1 all give the same bits.
 - Other builds (Intel, Windows, Debug): values 1e-6, sound -90 dB RMS over the kept samples. The same code built for arm64 without
   fused multiply-add, which is how those round, is -130 dB off at most.
 
+- Sound where the colour stage runs: it was rebuilt on analog models after 0.1.1, so there the renders are a reference for loudness
+  only (2 dB; 5 dB for driven tape, which gives up a lot of the loud white noise the test plays), and 0.1.0 and 0.1.1 sessions
+  must give the same sound. The renders without colour (`default`, `dense`, `listen`, `style00`, `style06`, `mix3`) are compared as before.
+
 If a new compiler breaks "identical" in *every* render, `default` included, by less than about -80 dB, build the tag
 `v0.1.1` with that compiler: if it differs in the same way, the sound engine hasn't changed.
 
