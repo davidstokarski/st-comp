@@ -22,6 +22,11 @@ The builds are ad-hoc signed. If macOS blocks them, run
 On Windows (64-bit, VST3), extract the zip and run `Install.cmd`, or copy `ST Comp.vst3` to
 `C:\Program Files\Common Files\VST3\`. The builds aren't code-signed yet: if Windows warns you, choose More info, then Run anyway.
 
+**Download (Linux, 64-bit):**
+[ST-Comp-Linux.tar.gz](https://github.com/davidstokarski/st-comp/releases/latest/download/ST-Comp-Linux.tar.gz).
+On Linux (64-bit Intel / AMD, VST3; Ubuntu 22.04, Debian 12, Fedora 36 or newer), extract the archive and run `./install.sh`,
+or copy `ST Comp.vst3` to `~/.vst3/`.
+
 ## The styles
 
 Each style is one entry in a table (`Source/Styles.cpp`) that sets the detector, the curve, the timing and the colour.
