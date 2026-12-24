@@ -40,7 +40,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
 
     auto qAttributes = juce::AudioParameterFloatAttributes()
         .withStringFromValueFunction ([] (float v, int) { return juce::String (v, v < 1.0f ? 2 : 1); })
-        .withValueFromStringFunction ([] (const juce::String& s) { return s.getFloatValue(); });
+        .withValueFromStringFunction ([] (const juce::String& s) { return plainNumbers (s).getFloatValue(); });
 
     {
         auto g = std::make_unique<juce::AudioProcessorParameterGroup> ("comp", "Compressor", " | ");
