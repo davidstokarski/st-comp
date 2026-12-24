@@ -4,6 +4,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "ui/Strip.h"
+#include <st_shell/testing/st_cards.h>
 #include "ui/Display.h"
 #include <st_shell/testing/st_test_app.h>
 #include <st_shell/testing/st_gestures.h>
@@ -727,9 +728,11 @@ static void testEditorAndMultiView()
     }
 #endif
     auto* strip = dynamic_cast<CompStrip*> (mv->getModuleComponent (bus->getInstanceUid()));
-    check (strip != nullptr && strip->getNumKnobs() == 6, "ST Comp module: six knobs");
+    if (strip != nullptr) mv->openCard (bus->getInstanceUid(), false);
+    check (strip != nullptr && strip->getNumKnobs() == 6 && strip->getMode() == st::CardView::Mode::open, "its card opens with six knobs");
     if (strip != nullptr)
     {
+        st::testing::checkCard (*bus, [] (bool ok, const juce::String& what) { check (ok, what); });
         auto* k = strip->getKnob (0);
         const float before = bus->param (ids::threshold).getValue();
         auto src = juce::Desktop::getInstance().getMainMouseSource();

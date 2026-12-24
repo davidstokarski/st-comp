@@ -1,40 +1,29 @@
 #pragma once
-#include "Display.h"
+#include "../PluginProcessor.h"
 
 namespace stcomp
 {
 
-/** ST Comp's module in the multiview (st::MultiView via StCompProcessor::createStripView): the style (click for a
-    native menu), live gain change, a bypass switch, a level / gain history (HistoryRaster) with the
-    threshold and Threshold / Ratio / Attack / Release / Mix / Output knobs. Other ST plug-ins render it off screen and forward
-    the mouse, so it is knobs and self-handled clicks only. */
-class CompStrip : public juce::Component, private juce::Timer
+/** ST Comp's card in the multiview (st::MultiView via StCompProcessor::createStripView). Small: how much it takes away.
+    Otherwise the level of the last seconds with the gain change coming down from the top and the threshold line, to drag
+    when the card is open; the chip opens the style menu. */
+class CompStrip : public st::CardView
 {
 public:
     explicit CompStrip (StCompProcessor&);
-    ~CompStrip() override;
-
-    static int widthFor (int height);
-    int getNumKnobs() const noexcept { return (int) knobs.size(); }
-    st::Knob* getKnob (int i) noexcept { return juce::isPositiveAndBelow (i, (int) knobs.size()) ? knobs[(size_t) i].get() : nullptr; }
-
-    void paint (juce::Graphics&) override;
-    void resized() override;
-    void mouseDown (const juce::MouseEvent&) override;
-    void mouseMove (const juce::MouseEvent&) override;
 
 private:
     StCompProcessor& proc;
-    st::HistoryReader reader;
-    st::SmoothScroll scroll;
-    HistoryRaster raster;
-    std::vector<std::unique_ptr<st::Knob>> knobs;
-    juce::Rectangle<int> styleArea, historyArea, powerArea;
-    float gr = 0.0f;
+    st::card::History history;
 
-    static int knobWidth (int height);
-    static int historyWidth (int height);
-    void timerCallback() override;
+    static constexpr float rangeDb = 48.0f;
+    static float yOf (float db, juce::Rectangle<float> r) { return r.getY() + 30.0f - db / rangeDb * (r.getHeight() - 30.0f); }
+    void paintPicture (juce::Graphics&, juce::Rectangle<float>, Mode) override;
+    bool advance (double dt) override { return history.update (dt); }
+    Heading getHeading() const override;
+    std::vector<Handle> getHandles (juce::Rectangle<float>) const override;
+    std::vector<KnobSpec> getKnobs() const override;
+    void showStyleMenu();
 };
 
 } // namespace stcomp

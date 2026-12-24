@@ -212,7 +212,12 @@ std::unique_ptr<juce::Component> StCompProcessor::createStripView()
 
 int StCompProcessor::getStripWidth (int height) const
 {
-    return stcomp::CompStrip::widthFor (height);
+    return st::CardView::widthFor (height, 1.0f, 6);
+}
+
+st::InstanceRegistry::Card StCompProcessor::getCard() const
+{
+    return { "Comp", "M2.5 15.5L9 8.5C10.2 7.3 12 6.8 15.5 6.3M9 2.5V5M9 12.5V15.5", juce::String ("compressor ") + stcomp::getStyleInfo (getStyle()).name + (stcomp::getStyleInfo (getStyle()).family == stcomp::Family::vintage ? " vintage" : " modern") };
 }
 
 juce::AudioProcessorEditor* StCompProcessor::createEditor()

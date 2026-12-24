@@ -21,6 +21,7 @@ public:
     /** ST Comp's module in the multiview (st::MultiView). */
     std::unique_ptr<juce::Component> createStripView() override;
     int getStripWidth (int height) const override;
+    st::InstanceRegistry::Card getCard() const override;
     double getTailLengthSeconds() const override { return 0.0; }
 
     stcomp::Engine& getEngine() noexcept { return engine; }
