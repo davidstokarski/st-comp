@@ -14,8 +14,10 @@ the same header, presets, A/B, undo, multiview and design language as [ST EQ](ht
 **Download (macOS, Apple Silicon + Intel):**
 [ST-Comp-macOS.zip](https://github.com/davidstokarski/st-comp/releases/latest/download/ST-Comp-macOS.zip).
 Copy `ST Comp.vst3` to `~/Library/Audio/Plug-Ins/VST3/` and `ST Comp.component` to `~/Library/Audio/Plug-Ins/Components/`.
+The same folders in `/Library`, for every user of the Mac, work too.
 The builds are ad-hoc signed. If macOS blocks them, run
-`xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/"ST Comp.vst3" ~/Library/Audio/Plug-Ins/Components/"ST Comp.component"`.
+`sudo find /Library/Audio/Plug-Ins ~/Library/Audio/Plug-Ins -name "ST Comp.*" -exec xattr -dr com.apple.quarantine {} +`.
+It asks for your Mac password, which stays invisible while you type.
 
 **Download (Windows, 64-bit):**
 [ST-Comp-Windows.zip](https://github.com/davidstokarski/st-comp/releases/latest/download/ST-Comp-Windows.zip).
