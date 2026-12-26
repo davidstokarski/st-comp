@@ -118,7 +118,7 @@ void ThresholdDial::tick (double dt)
     if (text == liveText) return;
     sinceText = 0.0;
     liveText = text;
-    repaint (juce::Rectangle<int> (80, 20).withCentre ({ size / 2, juce::roundToInt (centreY + 50.8f) }));
+    repaint (textArea());
 }
 
 void ThresholdDial::renderBase (float scale)
@@ -148,12 +148,10 @@ void ThresholdDial::renderBase (float scale)
 
 void ThresholdDial::paint (juce::Graphics& g)
 {
-    const auto& t = st::Theme::get();
-    const float scale = juce::jmax (1.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
-    if (base.isNull() || std::abs (scale - baseScale) > 0.01f) renderBase (scale);
-    g.drawImage (base, getLocalBounds().toFloat());
+    const auto value = getParameter().getCurrentValueAsText();
+    still.draw (g, *this, getLocalBounds(), { value, getNormalised(), isShowingValue(), getNumChildComponents() > 0 }, [&] (juce::Graphics& p) { paintStill (p, value); });
 
-    const auto c = middle();
+    // the ring
     const juce::PathStrokeType tickStroke (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
     const auto gainColour = upward ? style::upColour() : style::grColour();
     if (const int whole = (int) lit; lit > 0.0f)
@@ -169,7 +167,22 @@ void ThresholdDial::paint (juce::Graphics& g)
             g.strokePath (next, tickStroke);
         }
     }
+    stillText.draw (g, *this, textArea(), { liveText, upward }, [&] (juce::Graphics& p)
+    {
+        p.setColour (gainColour);
+        style::textOn (p, liveText, st::fonts::semibold (11.6f), middle().x, middle().y + 54.4f);
+    });
+}
 
+/** The dial itself with its value: the ring and its number touch none of that. */
+void ThresholdDial::paintStill (juce::Graphics& g, const juce::String& value)
+{
+    const auto& t = st::Theme::get();
+    const float scale = juce::jmax (1.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+    if (base.isNull() || std::abs (scale - baseScale) > 0.01f) renderBase (scale);
+    g.drawImage (base, getLocalBounds().toFloat());
+
+    const auto c = middle();
     if (isShowingValue())
     {
         g.setColour (juce::Colours::white.withAlpha (0.03f));
@@ -183,16 +196,11 @@ void ThresholdDial::paint (juce::Graphics& g)
     g.setColour (t.silkMark);
     g.strokePath (mark, juce::PathStrokeType (2.08f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-    if (getNumChildComponents() == 0)   // not while a value is being typed
-    {
-        const auto text = getParameter().getCurrentValueAsText();
-        g.setColour (t.text);
-        style::textOn (g, text.upToFirstOccurrenceOf (" ", false, false), st::fonts::semibold (28.1f), c.x, c.y + 4.8f);
-        g.setColour (t.textDim);
-        style::textOn (g, "dB", st::fonts::medium (11.6f), c.x, c.y + 20.0f);
-    }
-    g.setColour (gainColour);
-    style::textOn (g, liveText, st::fonts::semibold (11.6f), c.x, c.y + 54.4f);
+    if (getNumChildComponents() > 0) return;    // while a value is being typed
+    g.setColour (t.text);
+    style::textOn (g, value.upToFirstOccurrenceOf (" ", false, false), st::fonts::semibold (28.1f), c.x, c.y + 4.8f);
+    g.setColour (t.textDim);
+    style::textOn (g, "dB", st::fonts::medium (11.6f), c.x, c.y + 20.0f);
 }
 
 //==============================================================================

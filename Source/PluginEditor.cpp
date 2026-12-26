@@ -17,8 +17,11 @@ StCompEditor::StCompEditor (StCompProcessor& p)
                                 (juce::Component*) &rightGlass, (juce::Component*) &meters, (juce::Component*) &knee, (juce::Component*) &panel, (juce::Component*) &footer })
         content.addAndMakeVisible (c);
 
-    for (auto* glass : { &kneeGlass, &leftGlass, &rightGlass })
+    for (st::FrostPane* glass : { (st::FrostPane*) &kneeGlass, &leftGlass, &rightGlass })
+    {
         glass->setBehindPainter ([this] (juce::Graphics& g) { display.paintScene (g); });   // without line, chip and numbers
+        glass->setBackdropStandsStill (true);
+    }
     kneeGlass.setRadius (12.8f);
     for (auto* glass : { &leftGlass, &rightGlass })
     {
@@ -62,14 +65,26 @@ void StCompEditor::onFrame (double dt)
     meters.tick (dt);
     panel.tick (dt);
 
-    // the panels' blur follows the moving display 20 times a second, and rests when the display does
+    // the glass follows the levels behind it: the knee's in every frame, the panels' blur 20 times a second. All of it rests
+    // when they do, or while they are all above it
     glassAge += dt;
-    if (const auto frame = proc.getEngine().history.getWritten(); glassAge >= 0.05 && frame != glassFrame)
+    const int picture = display.getPictureCount();
+    if (picture != kneePicture)
+    {
+        kneePicture = picture;
+        if (movesBehind (kneeGlass, kneeMoves)) kneeGlass.contentChanged();
+    }
+    if (picture != panelPicture && glassAge >= 0.05)
     {
         glassAge = 0.0;
-        glassFrame = frame;
-        leftGlass.repaint();
-        rightGlass.repaint();
+        panelPicture = picture;
+        // (only down to where the blur can reach the display)
+        auto refresh = [this] (st::FrostPane& glass)
+        {
+            glass.repaint (glass.getLocalBounds().reduced (st::FrostPane::margin).withBottom (display.getBottom() + blurReach - glass.getY()));
+        };
+        if (movesBehind (leftGlass, leftMoves)) refresh (leftGlass);
+        if (movesBehind (rightGlass, rightMoves)) refresh (rightGlass);
     }
     if (sidechain != nullptr)
     {
@@ -78,12 +93,33 @@ void StCompEditor::onFrame (double dt)
     }
 }
 
+void StCompEditor::forgetPictures()
+{
+    display.forgetPictures();
+    knee.forgetPictures();
+    meters.forgetPictures();
+    panel.forgetPictures();
+    kneeGlass.still.clear();
+    if (sidechain != nullptr) sidechain->forgetPictures();
+    for (juce::Component* c : { (juce::Component*) &leftGlass, (juce::Component*) &rightGlass, (juce::Component*) &header, (juce::Component*) &footer }) c->repaint();
+    repaint();
+}
+
+/** True if a pane has to be blurred again; `moved` = the same question at the last time. */
+bool StCompEditor::movesBehind (const st::FrostPane& glass, bool& moved) const
+{
+    const bool moves = ! display.isStillIn ((glass.getGlassBounds() - display.getPosition()).expanded (blurReach)), before = moved;
+    moved = moves;
+    return moves || before;
+}
+
 void StCompEditor::setDisplay (float rangeDb, float seconds)
 {
     proc.uiState.setProperty ("displayRange", rangeDb, nullptr);
     proc.uiState.setProperty ("displaySeconds", seconds, nullptr);
     display.setRangeDb (rangeDb);
     display.setSeconds (seconds);
+    kneeGlass.contentChanged();
     leftGlass.repaint();
     rightGlass.repaint();
     footer.setDisplay (rangeDb, seconds);

@@ -1,74 +1,10 @@
 #pragma once
 #include "../PluginProcessor.h"
-#include "Style.h"
+#include "HistoryRaster.h"
 
 namespace stcomp
 {
 
-/** A level history drawn as fine threads: the input as a soft grey body with a faint edge, the output as one clear line
-    with fainter lines nested below it, and the gain change hanging from 0 dB as nested threads with a soft fill and
-    glow. Everything fades out at the left, at the live (right) edge and towards the bottom; nothing stops abruptly.
-
-    It writes the pixels itself, column by column, into one image at the display's resolution: the whole picture is a
-    function of x, so some twenty soft lines, fills and fades cost a fraction of what stroking paths would. */
-class HistoryRaster
-{
-public:
-    /** Where things go, in the coordinates of the component that draws it. */
-    struct Layout
-    {
-        juce::Rectangle<float> area;                  // what the image covers; newest at its right edge
-        float zeroY = 0.0f, pxPerDb = 1.0f;           // y of 0 dB; px down per dB
-        float threadFloor = 0.0f;                     // the nested output lines lean towards this y
-        float fadeFrom = 0.0f, fadeTo = 1.0f;         // the levels fade out between these two y
-        float bodyTop = 0.0f, bodyBottom = 1.0f;      // the input body thins out between these two y
-        float gainDepth = 1.0f;                       // the fill of the gain change thins out over this many px
-        float leftFade = 1.0f, rightFade = 1.0f;      // px
-        float unit = 1.0f;                            // width of a fine line (px); glow and outlines follow it
-        float columnPx = 3.0f;                        // how many px one point of the lines stands for
-        int outputThreads = 5, gainThreads = 8;       // nested lines besides the main one
-        float gridStepDb = 0.0f, rangeDb = 48.0f;     // faint lines every so many dB, and at 0 dB (0 = none)
-        juce::Colour gain;
-
-        bool operator== (const Layout&) const noexcept;
-    };
-
-    /** The history as it stands at display position `position` (absolute frame index, see st::SmoothScroll), with
-        `framesPerPixel` frames to a px. Cheap: the pixels are only written when it is drawn, and only once. */
-    void set (const st::HistoryReader&, double position, double framesPerPixel, const Layout&);
-
-    /** `owner` = the component being painted (its place on the pixel grid keeps the fine lines sharp). */
-    void draw (juce::Graphics&, const juce::Component& owner);
-    /** The same picture averaged down to a few px, only where the graphics' clip is: for what is blurred anyway. */
-    void drawSoft (juce::Graphics&, const juce::Component& owner);
-
-private:
-    const st::HistoryReader* reader = nullptr;
-    Layout layout;
-    double position = 0.0, framesPerPixel = 1.0;
-    bool dirty = true;
-
-    juce::Image image;
-    float scale = 0.0f;                 // image px per px
-    juce::Point<float> phase;           // where the component starts between two device px
-    juce::Point<int> origin;            // device px from the component's corner to the image's
-
-    struct Point { float in, out, gain; };
-    std::vector<Point> points, slopes;
-    std::vector<float> in, out, gain, presence, edge, gridEdge, softIn, softGain, line;   // one per pixel column
-    std::vector<float> glow, glowScratch, glowRow[2], rowFade;
-    int glowW = 0, glowH = 0;
-    float glowCell = 1.0f;
-
-    void prepare (juce::Graphics&, const juce::Component&);
-    bool sample();
-    void render();
-    void renderGlow();
-    float toImageY (float y) const noexcept { return y * scale + phase.y - (float) origin.y; }
-    float levelFade (float imageY) const noexcept;
-};
-
-//==============================================================================
 /** The main display (level history), see HistoryRaster: input, output and gain change (reduction in purple, upward gain
     in blue) on one dB scale, newest at the right. The threshold is a line you drag (anywhere on it, or by its pill
     handle); on the handle a double-click types a value and Cmd / Ctrl / Alt-click resets, like a knob. The running style is a chip at the top left; click it for the style menu.
@@ -85,7 +21,14 @@ public:
     float getRangeDb() const noexcept { return rangeDb; }
     void setSeconds (float s) { seconds = s; repaint(); }
 
+    /** Counts up whenever the levels look different: what lies over them has something new to blur. */
+    int getPictureCount() const noexcept { return pictures; }
+    /** True while nothing moves in this part of it (the levels are all above). */
+    bool isStillIn (juce::Rectangle<int> area) const { return raster.isStillIn (area.toFloat()); }
+
     void paint (juce::Graphics&) override;
+    /** Drops every kept picture: the next painting draws it all anew. */
+    void forgetPictures() { raster.forget(); stillScale.clear(); stillThreshold.clear(); stillChip.clear(); }
     /** Only the levels, gain change and grid, softened: the scene behind frosted glass (st::FrostPane). Costs next to
         nothing after paint(), it reuses that picture. */
     void paintScene (juce::Graphics&);
@@ -117,20 +60,28 @@ private:
     st::Animated lineLit, chipLit;
     float dragStartDb = 0.0f, dragStartY = 0.0f;
     float shownThreshold = 0.0f;
-    int shownStyle = -1;
+    int shownStyle = -1, pictures = 0;
     juce::Rectangle<float> chip;
+    int chipStyle = -1;                 // what the chip was measured for
+    float chipNameWidth = 0.0f, chipAboutWidth = 0.0f;
 
     juce::String valueText;             // the threshold's value as outlines (it has a dark edge, so it reads on anything)
     juce::Path valueGlyphs, valueEdge;
+
+    // what stands still over the moving levels
+    st::StillPicture<std::array<float, 1>> stillScale;
+    st::StillPicture<std::array<float, 3>> stillThreshold;
+    st::StillPicture<std::array<float, 2>> stillChip;
 
     float dbToY (float db) const;
     float gridStep() const noexcept { return rangeDb <= 30.0f ? 3.0f : (rangeDb <= 50.0f ? 6.0f : 12.0f); }
     bool overHandle (juce::Point<float> p) const { return handleBounds().expanded (6.0f, 5.0f).contains (p); }
     bool overThreshold (juce::Point<float>) const;
     void showStyleMenu();
-    void updateRaster();
+    bool updateRaster();
     void layoutChip();
-    void repaintPlot();
+    juce::Rectangle<int> thresholdArea() const;
+    void paintScale (juce::Graphics&);
     void paintThreshold (juce::Graphics&);
     void paintChip (juce::Graphics&);
 };
@@ -144,6 +95,7 @@ class KneeView : public juce::Component, public juce::SettableTooltipClient
 public:
     explicit KneeView (StCompProcessor&);
     void tick (double dt);
+    void forgetPictures() { still.clear(); }
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
@@ -157,11 +109,15 @@ private:
     float liveDb = -120.0f;
     CompSettings last;
     juce::Path curve;
+    juce::Point<float> shownDot;
+    st::StillPicture<std::pair<CompSettings, float>> still;     // all but the dot
     bool hover = false, dragging = false;
     st::Animated lit;
     float startThreshold = 0.0f, startRatioNorm = 0.0f;
     static constexpr float lo = -60.0f, hi = 0.0f;
     juce::Rectangle<float> plotArea() const;
+    juce::Point<float> dot() const;
+    void paintStill (juce::Graphics&);
     void rebuild (juce::Rectangle<float>);
 };
 
@@ -173,6 +129,7 @@ class MeterView : public juce::Component, public juce::SettableTooltipClient
 public:
     explicit MeterView (StCompProcessor&);
     void tick (double dt);
+    void forgetPictures() { still.clear(); }
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
 
@@ -184,8 +141,11 @@ private:
     double inHoldT = 0.0, outHoldT = 0.0, grHoldT = 0.0;
 
     struct Shown { std::array<float, 4> level {}; float gr = 0.0f, grHold = 0.0f; std::array<int, 3> text {}; bool upward = false; } shown;
+    struct Look { std::array<int, 3> text, sign; bool upward; bool operator== (const Look&) const = default; };
+    st::StillPicture<Look> still;       // slots, names and numbers
     juce::Rectangle<float> barArea() const;
     Shown visible() const;
+    void paintStill (juce::Graphics&, const Look&);
 };
 
 //==============================================================================
@@ -197,8 +157,9 @@ class SidechainDisplay : public juce::Component, public juce::SettableTooltipCli
 public:
     explicit SidechainDisplay (StCompProcessor&);
     void tick (double dt);
+    void forgetPictures() { under = {}; spectrumScale = 0.0f; stillHandles.clear(); }
     void paint (juce::Graphics&) override;
-    void resized() override { under = {}; }
+    void resized() override { forgetPictures(); }
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override { hover = -1; repaint(); }
     void mouseDown (const juce::MouseEvent&) override;
@@ -214,11 +175,23 @@ private:
     juce::Path response;
     juce::Image under, over, spectrum;   // see renderLayers, renderSpectrum
     float layerScale = 0.0f;
+    int spectrumTop = 0;                 // the image's first row
+    float spectrumScale = 0.0f;          // it was made for; 0 = there is a new one to draw
+    bool spectrumShrunk = false;         // it is drawn smaller than it is
+    std::vector<float> edge, across, strength;
+    struct Handles
+    {
+        SidechainSettings settings;
+        int hover, dragging;
+        bool operator== (const Handles&) const = default;
+    };
+    st::StillPicture<Handles> stillHandles;
     int hover = -1, dragging = -1;   // 0 = low cut, 1 = bell, 2 = high cut
     static constexpr float minHz = 20.0f, maxHz = 20000.0f, minDb = -90.0f, maxDb = 0.0f, eqRange = 30.0f;
 
     void renderLayers (float scale);
-    void renderSpectrum (float scale);
+    void renderSpectrum (float scale, bool shrunk);
+    void paintHandles (juce::Graphics&);
     juce::Rectangle<float> plot() const;
     float hzToX (float hz) const;
     float xToHz (float x) const;

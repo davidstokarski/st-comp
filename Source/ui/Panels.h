@@ -49,6 +49,7 @@ public:
     static constexpr float centreY = 105.2f, outerRadius = 75.2f;
 
     void tick (double dt);
+    void forgetPictures() { still.clear(); stillText.clear(); }
     void paint (juce::Graphics&) override;
     bool hitTest (int x, int y) override;
     void childBoundsChanged (juce::Component*) override;
@@ -64,9 +65,13 @@ private:
     double sinceText = 1.0;
     juce::Image base;                // shadow, disc, unlit ticks and face for one pixel scale
     float baseScale = 0.0f;
+    st::StillPicture<std::tuple<juce::String, float, bool, bool>> still;      // all but what follows the gain change
+    st::StillPicture<std::pair<juce::String, bool>> stillText;
 
     juce::Point<float> middle() const { return { (float) size * 0.5f, centreY }; }
     void renderBase (float scale);
+    void paintStill (juce::Graphics&, const juce::String& value);
+    juce::Rectangle<int> textArea() const { return juce::Rectangle<int> (80, 20).withCentre ({ size / 2, juce::roundToInt (centreY + 50.8f) }); }
     void addTick (juce::Path&, int index) const;
     juce::Rectangle<int> tickArea (int first, int last) const;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ThresholdDial)
@@ -85,6 +90,7 @@ public:
     static constexpr float glassRadius = 16.0f;
 
     void tick (double dt) { dial->tick (dt); }
+    void forgetPictures() { dial->forgetPictures(); left.repaint(); right.repaint(); }
     void resized() override;
 
     std::function<void()> onSidechain;
@@ -158,6 +164,7 @@ public:
     /** Called on the close button and Esc. The owner should delete the popover (asynchronously). */
     std::function<void()> onClose;
     void tick (double dt) { display.tick (dt); }
+    void forgetPictures() { display.forgetPictures(); frame.repaint(); }
 
     void resized() override;
     bool keyPressed (const juce::KeyPress& k) override { return frame.keyPressed (k); }

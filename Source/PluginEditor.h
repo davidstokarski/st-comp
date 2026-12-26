@@ -18,16 +18,32 @@ public:
     stcomp::SidechainPopover* getSidechainPopover() noexcept { return sidechain.get(); }
     stcomp::LevelDisplay& getLevelDisplay() noexcept { return display; }
     stcomp::ControlPanel& getControlPanel() noexcept { return panel; }
+    /** Range and time of the level display (also in the footer's menus). */
+    void setDisplay (float rangeDb, float seconds);
     /** Recording / tests: stops the display clock; frames are then advanced with stepFrame (deterministic). */
     void driveFramesManually() { clock.reset(); }
     void stepFrame (double dt) { onFrame (dt); }
+    /** Tests: drops every kept picture, so that the next painting draws all of the window anew. */
+    void forgetPictures();
 
 private:
     StCompProcessor& proc;
     stcomp::LevelDisplay display;
-    st::FrostPane kneeGlass, leftGlass, rightGlass;   // the display shows through them, blurred
+    /** Glass that is painted again and again along with the display, but keeps its picture while nothing behind it moves. */
+    struct KeptGlass : public st::FrostPane
+    {
+        using st::FrostPane::FrostPane;
+        void contentChanged() { ++content; repaint(); }
+        void paint (juce::Graphics& g) override { still.draw (g, *this, getLocalBounds(), content, [this] (juce::Graphics& p) { st::FrostPane::paint (p); }); }
+        int content = 0;
+        st::StillPicture<int> still;
+    };
+    KeptGlass kneeGlass;                             // the display shows through them, blurred
+    st::FrostPane leftGlass, rightGlass;
+    static constexpr int blurReach = 20;             // px around a pane that its blur takes in
     double glassAge = 0.0;
-    uint32_t glassFrame = 0;                         // history frame the two panels' glass shows
+    int kneePicture = -1, panelPicture = -1;         // LevelDisplay::getPictureCount() they show
+    bool kneeMoves = true, leftMoves = true, rightMoves = true;
     stcomp::MeterView meters;
     stcomp::KneeView knee;
     stcomp::ControlPanel panel;
@@ -46,6 +62,6 @@ private:
     void toggleSidechain();
     void closeSidechain();
     void placeSidechain();
-    void setDisplay (float rangeDb, float seconds);
+    bool movesBehind (const st::FrostPane&, bool& moved) const;
     void onFrame (double dt);
 };
