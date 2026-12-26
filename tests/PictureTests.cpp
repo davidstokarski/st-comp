@@ -885,6 +885,8 @@ int runWindowTests (int& numChecks)
 
     // silence: the levels scroll out of the window, then nothing is painted any more
     play (900, 0.0f);                                                     same ("silence", true);
+    st::pumpMessages (2.1);                                               // (the meters let go of their hold marks after 2 s on the clock)
+    play (4, 0.0f);
     const int paints = window->paints;
     check (paints > 500, "the window was painted while things moved (" + juce::String (paints) + " times)");
     play (240, 0.0f);
