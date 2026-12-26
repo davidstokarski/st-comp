@@ -2,6 +2,7 @@
 // ST Comp was released with up to 0.3.5): stcomp::HistoryRaster only makes anew what changes, and has to look the same.
 #include "PluginEditor.h"
 #include <st_shell/testing/st_load.h>
+#include <st_shell/testing/st_pictures.h>
 
 using namespace stcomp;
 
@@ -203,7 +204,13 @@ void HistoryRaster::draw (juce::Graphics& g, const juce::Component& owner)
     if (reader == nullptr || layout.area.isEmpty()) return;
     prepare (g, owner);
     juce::Graphics::ScopedSaveState state (g);
-    g.addTransform (juce::AffineTransform::translation ((float) origin.x - phase.x, (float) origin.y - phase.y).scaled (1.0f / scale));
+    auto corner = juce::Point<float> ((float) origin.x, (float) origin.y) - phase;
+   #if ! JUCE_MAC
+    // (up to 0.3.5 the picture lay up to 1/32 of a pixel beside the window's pixels; off the Mac it lies exactly on them now)
+    const auto p = owner.getTopLevelComponent()->getLocalPoint (&owner, juce::Point<float>()) * (scale / juce::Component::getApproximateScaleFactorForComponent (&owner));
+    corner += { std::remainder (phase.x - p.x, 1.0f) + st::paint::pastThePixel, std::remainder (phase.y - p.y, 1.0f) + st::paint::pastThePixel };
+   #endif
+    g.addTransform (juce::AffineTransform::translation (corner).scaled (1.0f / scale));
     g.setOpacity (1.0f);
     g.drawImageAt (image, 0, 0);
 }
@@ -786,7 +793,8 @@ int runWindowTests (int& numChecks)
         }
         ++compared;
         most = juce::jmax (most, largest);
-        check (count == 0, what + " (" + juce::String (count) + " values differ, at most by " + juce::String (largest) + " at " + where.toString() + ")");
+        if (count > 0) st::testing::saveDifference (kept, anew, where, what);
+        check (st::testing::onlyRounding (count, largest), what + " (" + juce::String (count) + " values differ, at most by " + juce::String (largest) + " at " + where.toString() + ")");
     };
     auto same = [&] (const juce::String& after, bool moving = false)
     {

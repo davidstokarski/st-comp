@@ -276,7 +276,8 @@ void HistoryRaster::draw (juce::Graphics& g, const juce::Component& owner)
     whole = {};
 
     // whole device pixels, so that the edges between the parts are sharp
-    g.addTransform (juce::AffineTransform::translation ((float) origin.x - phase.x + off.x, (float) origin.y - phase.y + off.y).scaled (1.0f / scale));
+    g.addTransform (juce::AffineTransform::translation ((float) origin.x - phase.x + off.x + st::paint::pastThePixel,
+                                                        (float) origin.y - phase.y + off.y + st::paint::pastThePixel).scaled (1.0f / scale));
     forEachPart (g.getClipBounds().getVerticalRange(), [&] (const juce::Image& from, int first, int end, int firstRow, int left, int right)
     {
         drawRows (g, from, first, end, firstRow, left, right);
