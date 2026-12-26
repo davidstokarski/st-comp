@@ -813,6 +813,7 @@ int runWindowTests (int& numChecks)
         compare (window->image, anew, false, "the pictures show what is drawn without them after: " + after);
     };
     auto set = [&] (const juce::String& id, float plain) { auto& prm = p.param (id); prm.setValueNotifyingHost (prm.convertTo0to1 (plain)); };
+    auto raw = [&] (const juce::String& id) { return p.apvts.getRawParameterValue (id)->load(); };
     auto src = juce::Desktop::getInstance().getMainMouseSource();
     auto mouse = [&] (juce::Component& c, juce::Point<float> at, juce::Point<float> from, bool dragged)
     {
@@ -845,6 +846,31 @@ int runWindowTests (int& numChecks)
         same ("dragging the threshold", true);
         display.mouseUp (mouse (display, from.translated (0.0f, 108.0f), from, true));
         same ("letting it go");
+    }
+    {
+        // the mouse and the host move the threshold whenever they like, also between a frame and its painting
+        const auto from = display.handleBounds().getCentre();
+        auto frame = [&] (auto&& move) { e.stepFrame (1.0 / 120.0); move(); window->update(); };
+        for (const float step : { 7.0f, -11.0f, 60.0f })
+        {
+            const juce::String by = " by " + juce::String (step, 0) + " px between a frame and its painting";
+            display.mouseDown (mouse (display, from, from, false));
+            for (int i = 1; i <= 5; ++i) frame ([&] { display.mouseDrag (mouse (display, from.translated (0.0f, step * (float) i * 0.6f), from, true)); });
+            same ("dragging the threshold" + by);
+            display.mouseUp (mouse (display, from, from, true));
+        }
+        for (const float db : { -36.0f, -12.0f, -14.0f, -40.0f, -20.0f })
+        {
+            set (ids::threshold, db - 1.5f);
+            frame ([&] { set (ids::threshold, db); });
+            same ("a threshold of " + juce::String (db, 0) + " dB between a frame and its painting");
+        }
+        for (const auto style : { stcomp::Style::upward, (stcomp::Style) 0 })
+        {
+            set (ids::threshold, raw (ids::threshold) - 1.5f);
+            frame ([&] { set (ids::style, (float) (int) style); });
+            same ("style " + juce::String ((int) style) + " between a frame and its painting");
+        }
     }
     for (int k = 0; k < kNumStyles; k += 3) { set (ids::style, (float) k); play (40, 0.4f); same ("style " + juce::String (k), k % 2 == 0); }
     set (ids::style, (float) (int) stcomp::Style::upward);   play (90, 0.1f);     same ("upward gain", true);

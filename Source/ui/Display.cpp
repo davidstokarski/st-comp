@@ -66,6 +66,8 @@ LevelDisplay::LevelDisplay (StCompProcessor& p) : proc (p), reader (p.getEngine(
 #else
                 "Ctrl-click to reset.");
 #endif
+    shownThreshold = raw (proc, ids::threshold);
+    upward = proc.isUpward();
 }
 
 void LevelDisplay::tick (double dt)
@@ -86,6 +88,7 @@ void LevelDisplay::tick (double dt)
     auto changed = line ? thresholdArea() : juce::Rectangle<int>();
     shownThreshold = threshold;
     shownStyle = styleNow;
+    upward = proc.isUpward();
     if (line) changed = changed.getUnion (thresholdArea());
     if (top) changed = changed.getUnion (getLocalBounds().withHeight ((int) std::ceil (chipY + chipHeight) + 2).withWidth ((int) liveX));
     if (updateRaster())      // (a history without levels scrolls, but nothing is seen of that)
@@ -96,7 +99,7 @@ void LevelDisplay::tick (double dt)
     if (! changed.isEmpty()) repaint (changed);
 }
 
-/** The line, its handle and value at the threshold drawn last. */
+/** The line, its handle and value at the threshold that is shown. */
 juce::Rectangle<int> LevelDisplay::thresholdArea() const
 {
     const int y = juce::roundToInt (dbToY (shownThreshold));
@@ -110,9 +113,11 @@ float LevelDisplay::dbToY (float db) const
     return plotTop + plotHeight * juce::jlimit (0.0f, 1.0f, -db / rangeDb);
 }
 
-juce::Rectangle<float> LevelDisplay::handleBounds() const
+juce::Rectangle<float> LevelDisplay::handleBounds() const { return handleAt (raw (proc, ids::threshold)); }
+
+juce::Rectangle<float> LevelDisplay::handleAt (float db) const
 {
-    return juce::Rectangle<float> (pillWidth, pillHeight).withCentre ({ liveX - pillFromEdge, dbToY (raw (proc, ids::threshold)) });
+    return juce::Rectangle<float> (pillWidth, pillHeight).withCentre ({ liveX - pillFromEdge, dbToY (db) });
 }
 
 bool LevelDisplay::overThreshold (juce::Point<float> p) const
@@ -139,7 +144,7 @@ bool LevelDisplay::updateRaster()
     l.columnPx = 3.0f;
     l.gridStepDb = gridStep();
     l.rangeDb = rangeDb;
-    l.gain = proc.isUpward() ? style::upColour() : style::grColour();
+    l.gain = upward ? style::upColour() : style::grColour();
     return raster.set (reader, scroll.getPosition(), juce::jmax (0.05, (double) seconds * reader.getFrameRate() / (double) liveX), l);
 }
 
@@ -158,7 +163,6 @@ void LevelDisplay::paint (juce::Graphics& g)
     const juce::Rectangle<int> scaleArea ((int) liveX, 0, (int) std::ceil (scaleRight - liveX) + 1, getHeight());
     if (clip.intersects (scaleArea)) stillScale.draw (g, *this, scaleArea, { rangeDb }, [this] (juce::Graphics& p) { paintScale (p); });
 
-    shownThreshold = raw (proc, ids::threshold);
     if (const auto area = thresholdArea(); clip.intersects (area))
         stillThreshold.draw (g, *this, area, { shownThreshold, rangeDb, lineLit.current }, [this] (juce::Graphics& p) { paintThreshold (p); });
 
@@ -179,7 +183,7 @@ void LevelDisplay::paintScale (juce::Graphics& g)
 void LevelDisplay::paintThreshold (juce::Graphics& g)
 {
     const auto& t = st::Theme::get();
-    const float th = raw (proc, ids::threshold), y = dbToY (th), lit = lineLit.current;
+    const float th = shownThreshold, y = dbToY (th), lit = lineLit.current;
 
     const auto ink = accentInk (0.25f).withAlpha (0.75f + 0.25f * lit);
     juce::ColourGradient fade (ink.withAlpha (0.0f), 0.0f, 0.0f, ink.withAlpha (0.0f), liveX, 0.0f, false);
@@ -188,7 +192,7 @@ void LevelDisplay::paintThreshold (juce::Graphics& g)
     g.setGradientFill (fade);
     g.fillRect (juce::Rectangle<float> (0.0f, y - 0.6f - 0.15f * lit, liveX, 1.2f + 0.3f * lit));
 
-    const auto pill = handleBounds();
+    const auto pill = handleAt (th);
     paintPill (g, pill, lit);
 
     const auto text = st::params::formatDb (th);

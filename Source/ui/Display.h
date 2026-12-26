@@ -59,8 +59,9 @@ private:
     bool hoverLine = false, hoverChip = false, dragging = false;
     st::Animated lineLit, chipLit;
     float dragStartDb = 0.0f, dragStartY = 0.0f;
-    float shownThreshold = 0.0f;
+    float shownThreshold = 0.0f;        // only tick() moves it, and has both places painted: the parameter can change at any time, also in between
     int shownStyle = -1, pictures = 0;
+    bool upward = false;                // the colour of the gain change, likewise
     juce::Rectangle<float> chip;
     int chipStyle = -1;                 // what the chip was measured for
     float chipNameWidth = 0.0f, chipAboutWidth = 0.0f;
@@ -74,6 +75,7 @@ private:
     st::StillPicture<std::array<float, 2>> stillChip;
 
     float dbToY (float db) const;
+    juce::Rectangle<float> handleAt (float db) const;
     float gridStep() const noexcept { return rangeDb <= 30.0f ? 3.0f : (rangeDb <= 50.0f ? 6.0f : 12.0f); }
     bool overHandle (juce::Point<float> p) const { return handleBounds().expanded (6.0f, 5.0f).contains (p); }
     bool overThreshold (juce::Point<float>) const;
