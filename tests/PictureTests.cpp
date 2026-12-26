@@ -794,7 +794,7 @@ int runWindowTests (int& numChecks)
         ++compared;
         most = juce::jmax (most, largest);
         if (count > 0) st::testing::saveDifference (kept, anew, where, what);
-        check (st::testing::onlyRounding (count, largest), what + " (" + juce::String (count) + " values differ, at most by " + juce::String (largest) + " at " + where.toString() + ")");
+        check (st::testing::onlyRounding (count, kept, anew), what + " (" + juce::String (count) + " values differ, at most by " + juce::String (largest) + " at " + where.toString() + ")");
     };
     auto same = [&] (const juce::String& after, bool moving = false)
     {
