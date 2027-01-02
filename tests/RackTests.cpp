@@ -769,8 +769,20 @@ void testNewInstance()
     check (! p.undoManager.canUndo(), "nothing to undo in a new instance");
     check (std::abs (p.param (ids::stereoLink).getDefaultValue() - 1.0f) < 1.0e-6f && p.param (ids::autoGainMode).getDefaultValue() < 0.5f, "the defaults are the released ones");
     for (int i : { 1, 0 }) { p.presets.loadPreset (i); isInit ("preset " + p.presets.getCurrentName()); }
-    p.presets.loadPreset (3);
-    check (plain (p, ids::autoGainMode) > 0.5f && std::abs (plain (p, ids::stereoLink) - 100.0f) < 0.001f, "other factory presets measure, and link as they did");
+    // all others measure; those of 0.3.9 link as they did, the later ones by half in every compressor
+    int later = 0;
+    for (int i = 2; i < (int) p.presets.getPresets().size(); ++i)
+    {
+        const auto& preset = p.presets.getPresets()[(size_t) i];
+        if (! preset.isFactory) continue;
+        if (preset.name == "Channel Punch" || later > 0) ++later;
+        p.presets.loadPreset (i);
+        bool links = true;
+        for (int slot = 0; slot < (later > 0 ? kNumSlots : 1); ++slot)
+            if (p.isSlotOn (slot)) links = links && std::abs (plain (p, slotId (slot, ids::stereoLink)) - (later > 0 ? 50.0f : 100.0f)) < 0.001f;
+        check (links && plain (p, ids::autoGainMode) > 0.5f, "preset " + preset.name + " measures, and links by " + (later > 0 ? "half" : "as much as it did"));
+    }
+    check (later == 6, "six presets are later than 0.3.9 (" + juce::String (later) + ")");
     // a user preset and a session keep the estimate that they have
     setPlain (p, ids::autoGainMode, 0.0f);
     juce::MemoryBlock session;

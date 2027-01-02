@@ -23,6 +23,7 @@ namespace
     void addSlot (Values& to, int slot, const Values& own)
     {
         if (slot > 0) to.push_back ({ slotOnId (slot), 1.0f });
+        to.push_back ({ slotId (slot, ids::stereoLink), 50.0f });
         for (auto& [id, value] : own) to.push_back ({ slotId (slot, id), value });
     }
 
@@ -93,8 +94,8 @@ void registerFactoryPresets (st::PresetManager& pm)
     add ("Bright Grit", "Creative", preset (Style::fet, -22.0f, 6.0f, 0.5f, 100.0f,
                                             { { character, ch (Character::bright) }, { drive, 40.0f }, { autoGain, 1.0f } }));
 
-    // what came later stays at the end, sessions know a preset by its place
-    add ("Channel Punch", "Drums", preset (Style::channelVca, -20.0f, 4.0f, 8.0f, 90.0f, { { autoGain, 1.0f } }));
+    // what came later stays at the end, sessions know a preset by its place. All of it links the channels by half, as Init does
+    add ("Channel Punch", "Drums", preset (Style::channelVca, -20.0f, 4.0f, 8.0f, 90.0f, { { autoGain, 1.0f }, { stereoLink, 50.0f } }));
     add ("Vocal Chain (Opto into FET)", "Racks", rack (Routing::series,
         { preset (Style::opto, -24.0f, 3.0f, 10.0f, 400.0f, { { scLowCut, 100.0f } }),
           preset (Style::fet, -18.0f, 4.0f, 0.8f, 70.0f, { { knee, 4.0f } }) }));
