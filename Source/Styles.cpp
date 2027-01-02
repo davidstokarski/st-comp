@@ -200,7 +200,7 @@ namespace
                                 Family::vintage, s, Harmonics::diode, 0.05f, 0.012f, 0.4f));
         }
 
-        // Channel VCA: the compressor of a mixing desk's channel. Leans to the peaks, over-easy knee, catches big jumps faster.
+        // Channel VCA: the compressor of a mixing desk's channel. Leans to the peaks, soft knee, catches big jumps faster.
         {
             auto s = feedForward (0.65f, 3.0f);
             s.kneeAdd = 6.0f;

@@ -154,8 +154,8 @@ void CharacterStage::process (float* const* data, int numCh, int n, Harmonics ha
                 float* x = data[c] + start;
                 std::copy_n (x, len, y[c]);
                 styleColour[(size_t) c].process (kindOf (harmonics), y[c], len);
-                const float from = colourFrom + step * (float) start;
-                for (int i = 0; i < len; ++i) x[i] += (from + step * (float) i) * (y[c][i] - x[i]);
+                const float first = colourFrom + step * (float) start;
+                for (int i = 0; i < len; ++i) x[i] += (first + step * (float) i) * (y[c][i] - x[i]);
             }
 
         // 2. character drive

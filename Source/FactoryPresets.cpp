@@ -12,9 +12,26 @@ namespace
     Values preset (Style s, float threshold, float ratio, float attack, float release,
                    std::initializer_list<std::pair<juce::String, float>> more = {})
     {
-        Values v { { ids::style, (float) (int) s }, { ids::threshold, threshold }, { ids::ratio, ratio },
+        const int later = (int) s - kReleasedStyles + 1;        // (styles that came later have a parameter of their own)
+        Values v { { ids::style, later > 0 ? 0.0f : (float) (int) s }, { ids::extraStyle, (float) juce::jmax (0, later) }, { ids::threshold, threshold }, { ids::ratio, ratio },
                    { ids::attack, attack }, { ids::release, release } };
         for (auto& p : more) v.push_back (p);
+        return v;
+    }
+
+    /** A compressor of a rack, 0..3, as preset() has it. */
+    void addSlot (Values& to, int slot, const Values& own)
+    {
+        if (slot > 0) to.push_back ({ slotOnId (slot), 1.0f });
+        for (auto& [id, value] : own) to.push_back ({ slotId (slot, id), value });
+    }
+
+    /** Several compressors, and what belongs to all of them. */
+    Values rack (Routing routing, std::initializer_list<Values> own)
+    {
+        Values v { { ids::routing, (float) (int) routing }, { ids::autoGain, 1.0f } };
+        int slot = 0;
+        for (auto& o : own) addSlot (v, slot++, o);
         return v;
     }
 
@@ -75,6 +92,31 @@ void registerFactoryPresets (st::PresetManager& pm)
     add ("Upward Detail", "Creative", preset (Style::upward, -30.0f, 3.0f, 5.0f, 120.0f, { { range, 12.0f } }));
     add ("Bright Grit", "Creative", preset (Style::fet, -22.0f, 6.0f, 0.5f, 100.0f,
                                             { { character, ch (Character::bright) }, { drive, 40.0f }, { autoGain, 1.0f } }));
+
+    // what came later stays at the end, sessions know a preset by its place
+    add ("Channel Punch", "Drums", preset (Style::channelVca, -20.0f, 4.0f, 8.0f, 90.0f, { { autoGain, 1.0f } }));
+    add ("Vocal Chain (Opto into FET)", "Racks", rack (Routing::series,
+        { preset (Style::opto, -24.0f, 3.0f, 10.0f, 400.0f, { { scLowCut, 100.0f } }),
+          preset (Style::fet, -18.0f, 4.0f, 0.8f, 70.0f, { { knee, 4.0f } }) }));
+    add ("Tracking Chain (4 in Series)", "Racks", rack (Routing::series,
+        { preset (Style::clean, -10.0f, 6.0f, 0.5f, 60.0f, { { knee, 4.0f } }),
+          preset (Style::channelVca, -18.0f, 2.0f, 12.0f, 120.0f),
+          preset (Style::opto, -22.0f, 2.0f, 15.0f, 400.0f),
+          preset (Style::variMu, -20.0f, 1.5f, 25.0f, 400.0f, { { character, ch (Character::tube) }, { drive, 10.0f } }) }));
+    add ("Acoustic Guitar (4 in Parallel)", "Racks", rack (Routing::parallel,
+        { preset (Style::opto, -22.0f, 2.0f, 15.0f, 400.0f, { { scLowCut, 100.0f } }),
+          preset (Style::channelVca, -20.0f, 2.0f, 15.0f, 120.0f, { { scLowCut, 100.0f } }),
+          preset (Style::variMu, -22.0f, 2.0f, 25.0f, 400.0f, { { scLowCut, 100.0f } }),
+          preset (Style::fet, -20.0f, 2.0f, 2.0f, 100.0f, { { scLowCut, 100.0f } }) }));
+    add ("Drum Parallel Stack", "Racks", rack (Routing::parallel,
+        { preset (Style::glue, -16.0f, 2.0f, 30.0f, 150.0f, { { scLowCut, 90.0f } }),
+          preset (Style::fetAll, -32.0f, 12.0f, 0.3f, 60.0f, { { character, ch (Character::diode) }, { drive, 25.0f } }),
+          preset (Style::punch, -24.0f, 4.0f, 20.0f, 80.0f) }));
+    add ("Two Comps, Two Colours", "Racks", rack (Routing::series,
+        { preset (Style::fet, -18.0f, 4.0f, 2.0f, 80.0f),
+          preset (Style::opto, -24.0f, 3.0f, 10.0f, 400.0f),
+          preset (Style::clean, 0.0f, 1.0f, 10.0f, 100.0f, { { character, ch (Character::tube) }, { drive, 25.0f } }),
+          preset (Style::clean, 0.0f, 1.0f, 10.0f, 100.0f, { { character, ch (Character::tape) }, { drive, 20.0f } }) }));
 }
 
 } // namespace stcomp

@@ -118,6 +118,7 @@ private:
     std::unique_ptr<st::ToggleChip> autoRelease, autoGain;
     BarButton sidechain { "Side Chain", "Side-chain filter, external input, listen and stereo link" };
     bool lastLit = false, driveDimmed = false;
+    int shownStyle = -1;
 
     PanelKnob& knob (Side&, const juce::String& id, const char* label, float radius, const char* tip);
     void timerCallback() override;

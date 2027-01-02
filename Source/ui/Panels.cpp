@@ -235,6 +235,7 @@ ControlPanel::ControlPanel (StCompProcessor& p) : proc (p)
     styleBox->setGreyStyle (true);
     styleBox->setTooltip ("Style: the compressor design (modern or vintage). Each has its own detector, curve, timing and colour.");
     styleBox->buildMenu = [] (int current) { return buildStyleMenu (current); };
+    styleBox->setList ({ kNumStyles, [this] { return proc.getStyle(); }, [] (int i) { return juce::String (getStyleInfo (i).name); }, [this] (int i) { proc.setStyle (0, i); } });
 
     character = std::make_unique<st::Dropdown> (proc.param (ids::character), um);
     character->setGreyStyle (true);
@@ -245,7 +246,7 @@ ControlPanel::ControlPanel (StCompProcessor& p) : proc (p)
     autoRelease->setTooltip ("Programme-dependent release: short peaks recover fast, sustained compression slowly");
     autoGain = std::make_unique<st::ToggleChip> (proc.param (ids::autoGain), um, "Auto Gain", t.accent2);
     autoGain->setGreyStyle (true);
-    autoGain->setTooltip ("Make-up gain estimated from the curve (and the drive): compare levels honestly");
+    autoGain->setTooltip ("Make-up gain: as loud as the input, to compare honestly. Measured, or in older sessions estimated from the curve (and the drive)");
 
     sidechain.isLit = [this]
     {
@@ -285,6 +286,7 @@ void ControlPanel::timerCallback()
 {
     const bool lit = sidechain.isLit();
     if (lit != lastLit) { lastLit = lit; sidechain.repaint(); }
+    if (const int now = proc.getStyle(); now != shownStyle) { shownStyle = now; styleBox->repaint(); }
     // Drive does nothing with the Clean character: say so by dimming it
     const bool clean = proc.apvts.getRawParameterValue (ids::character)->load() < 0.5f;
     if (auto* d = getKnob (ids::drive); d != nullptr && clean != driveDimmed)

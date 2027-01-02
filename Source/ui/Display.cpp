@@ -262,10 +262,7 @@ void LevelDisplay::showStyleMenu()
     st::showMenu (m, this, [this] (int id)
     {
         if (id <= 0) return;
-        proc.undoManager.beginNewTransaction ("Style");
-        gesture (proc, ids::style, true);
-        setParam (proc, ids::style, (float) (id - 1));
-        gesture (proc, ids::style, false);
+        proc.setStyle (0, id - 1);
         repaint();
     });
 }

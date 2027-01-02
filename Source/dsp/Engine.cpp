@@ -35,6 +35,7 @@ LearnedGain Engine::getLearned() const noexcept
 void Engine::setLearned (const LearnedGain& g) noexcept
 {
     store (g);
+    newlyGiven = true;
     newStart = true;
 }
 
@@ -60,6 +61,7 @@ void Engine::keepLearned() noexcept
     g.match = match.getLearned();
     for (int s = 0; s < kNumSlots; ++s) g.levels[(size_t) s] = slots[(size_t) s].levels;
     store (g);
+    keptFor = settings;
 }
 
 void Engine::beginFromLearned() noexcept
@@ -67,6 +69,9 @@ void Engine::beginFromLearned() noexcept
     const auto g = getLearned();
     match.start (g.match);
     for (int s = 0; s < kNumSlots; ++s) slots[(size_t) s].levels = g.levels[(size_t) s];
+    if (newlyGiven.exchange (false)) keptFor = settings;
+    follow (keptFor, settings);
+    if (! settings.measured) return;
     makeupDb.store (match.getGainDb(), std::memory_order_relaxed);
     matchGain.setTarget (settings.autoGain ? st::dsp::dbToGain (match.getGainDb()) : 1.0f);
 }
@@ -117,7 +122,7 @@ void Engine::reset() noexcept
     rackGain.setCurrentAndTarget (st::dsp::dbToGain (settings.rackDb));
     passage.setCurrentAndTarget (1.0f);
     newStart = false;
-    if (settings.measured) beginFromLearned();
+    beginFromLearned();
     matchGain.setCurrentAndTarget (matchGain.getTarget());
     frameCount = 0;
     frameIn = frameOut = frameGr = 0.0f;
@@ -149,11 +154,10 @@ void Engine::setQuality (int index)
 void Engine::setSettings (const EngineSettings& s) noexcept
 {
     if (s == settings) return;   // called for every chunk: nothing below needs doing while nothing moves
-    if (s.measured && settings.measured && match.knowsAnything())
+    if (s.measured && ! settings.measured) newStart = true;
+    else if (s.measured)
     {
-        float doubt = 0.0f;
-        const float change = expectedChange (settings, s, doubt);
-        match.expect (change, doubt);
+        follow (settings, s);
         makeupDb.store (match.getGainDb(), std::memory_order_relaxed);
     }
     for (int i = 0; i < kNumSlots; ++i)
@@ -256,6 +260,15 @@ bool Engine::tapsDetector() const noexcept
     return false;
 }
 
+/** What was measured with other settings, for these. */
+void Engine::follow (const EngineSettings& was, const EngineSettings& now) noexcept
+{
+    if (was == now || ! match.knowsAnything()) return;
+    float doubt = 0.0f;
+    const float change = expectedChange (was, now, doubt);
+    match.expect (change, doubt);
+}
+
 //==============================================================================
 /** How much louder or quieter the wet signal is going to be (dB, without the output gains). Each compressor's curve over the levels
     its detector has heard, which move by what changes in front of it. */
@@ -342,6 +355,7 @@ void Engine::process (juce::AudioBuffer<float>& main, const juce::AudioBuffer<fl
     if (n <= 0 || numCh <= 0) return;
     float* d[2] = { main.getWritePointer (0), numCh > 1 ? main.getWritePointer (1) : nullptr };
 
+    if (fromSilence.exchange (false) && settings.measured) reset();
     if (parallel != settings.parallel && ! passage.isSmoothing())       // faded out: now the other way round
     {
         arrange (true);
@@ -461,9 +475,9 @@ void Engine::processSingle (float* const* d, CompSlot::Block block, bool inGainM
         const float* ls[2] = { slot.getListen (0), numCh > 1 ? slot.getListen (1) : nullptr };
         if (anySmoothing)
         {
-            auto finish = [] (float wet, float untouched, float ig, float mx, float og)
+            auto finish = [] (float wet, float unchanged, float ig, float mx, float og)
             {
-                const float dry = untouched * ig;
+                const float dry = unchanged * ig;
                 return (dry + mx * (wet - dry)) * og;
             };
             if (! inGainMoves) std::fill_n (inGainRamp.begin(), n, inGainNow);

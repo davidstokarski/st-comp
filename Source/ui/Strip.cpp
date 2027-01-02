@@ -75,8 +75,7 @@ void CompStrip::showStyleMenu()
     st::showMenu (m, this, [safe = juce::Component::SafePointer<CompStrip> (this)] (int id)
     {
         if (safe == nullptr || id <= 0) return;
-        safe->proc.undoManager.beginNewTransaction ("Style");
-        safe->setValue (safe->proc.param (ids::style), (float) (id - 1));
+        safe->proc.setStyle (0, id - 1);
         safe->tick (0.0);
     }, true);
 }

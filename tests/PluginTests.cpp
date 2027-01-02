@@ -176,12 +176,13 @@ static void testCurves()
 static void testTiming()
 {
     std::cout << "Styles: timing, hold, release types\n";
-    auto timeTo = [] (stcomp::Style s, float attackMs, float fraction)
+    auto timeTo = [] (stcomp::Style s, float attackMs, float fraction, float threshold = -24.0f)
     {
         Compressor c;
         c.prepare (48000.0, 64);
         auto cs = baseSettings (s);
         cs.attackMs = attackMs;
+        cs.thresholdDb = threshold;
         c.setSettings (cs);
         const float target = Compressor::staticGainDb (-6.0f, cs);
         std::vector<float> det (1, st::dsp::dbToGain (-6.0f));
@@ -198,6 +199,15 @@ static void testTiming()
     check (fet < 1.0f, "FET grabs within 1 ms (" + juce::String (fet, 2) + " ms)");
     check (opto > 2.0f, "Opto can't be instant (" + juce::String (opto, 2) + " ms)");
     check (clean > 8.0f && clean < 40.0f, "Clean 10 ms attack (" + juce::String (clean, 2) + " ms to 80%)");
+
+    // Channel VCA: the further the level jumps, the faster it is there (Clean takes as long for both)
+    {
+        auto halfWay = [&] (stcomp::Style s, float threshold) { return timeTo (s, 10.0f, 0.5f, threshold); };
+        const float small = halfWay (stcomp::Style::channelVca, -12.0f), big = halfWay (stcomp::Style::channelVca, -50.0f);
+        const float same = halfWay (stcomp::Style::clean, -50.0f) / halfWay (stcomp::Style::clean, -12.0f);
+        check (big < 0.6f * small && std::abs (same - 1.0f) < 0.1f, "Channel VCA: half way after " + juce::String (big, 2) + " ms of a big jump, " + juce::String (small, 2)
+               + " ms of a small one (Clean: " + juce::String (same, 2) + " times)");
+    }
 
     // recovery time (ms) from a settled burst until the gain is back above `untilDb`
     auto recovery = [] (CompSettings cs, int burstSamples, float untilDb)
@@ -501,6 +511,7 @@ static void testProcessor()
             check (peak < 8.0f, "bounded: q=" + juce::String (q) + " style=" + getStyleInfo (s).name + " peak=" + juce::String (peak));
         }
     }
+    p.setStyle (0, 0);
     setParam (p, ids::inputGain, 0.0f);
     setParam (p, ids::lookahead, 0.0f);
     setParam (p, ids::quality, 0.0f);
@@ -770,6 +781,9 @@ int runPictureTests (int& numChecks);   // PictureTests.cpp
 int runWindowTests (int& numChecks);
 int runSoundTests (int& numChecks);     // SoundTests.cpp
 void recordSound();
+int runRackTests (int& numChecks);      // RackTests.cpp
+void printAutoGain();
+void printRackLoad();
 
 static int runTests()
 {
@@ -785,6 +799,7 @@ static int runTests()
         failures += runWindowTests (checks);
         failures += runStateCompat (checks);
         failures += runSoundTests (checks);
+        failures += runRackTests (checks);
     }
     std::cout << (failures == 0 ? "ALL PASSED" : juce::String (failures) + " FAILURES") << "\n";
     return failures == 0 ? 0 : 1;
@@ -1050,6 +1065,14 @@ int main (int argc, char** argv)
         const int failed = runPictureTests (checks) + runWindowTests (checks);
         std::cout << checks << " checks, " << failed << " failures\n";
         return failed == 0 ? 0 : 1;
+    }
+    if (args.contains ("--auto-gain")) { juce::ScopedJuceInitialiser_GUI gui; printAutoGain(); return 0; }
+    if (args.contains ("--rack-load")) { printRackLoad(); return 0; }
+    if (args.contains ("--rack"))
+    {
+        juce::ScopedJuceInitialiser_GUI gui;
+        int checks = 0;
+        return runRackTests (checks) == 0 ? 0 : 1;
     }
     if (args.contains ("--sound") || args.contains ("--record-sound"))
     {

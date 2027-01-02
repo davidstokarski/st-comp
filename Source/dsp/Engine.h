@@ -74,8 +74,9 @@ public:
     LearnedGain getLearned() const noexcept;
     void setLearned (const LearnedGain&) noexcept;
     void setOffline (bool) noexcept;
-    /** Begins from what is kept with the next block. */
-    void startAgain() noexcept { newStart = true; }
+    /** The host's reset (any thread): with the next block everything begins from silence and what is kept, so that a render is
+        repeatable. Only when the gain is measured: otherwise a reset does nothing, as up to 0.3.9. */
+    void startAgain() noexcept { fromSilence = true; }
 
     // Meters of the whole rack (any thread)
     std::atomic<float> grDb { 0.0f };          // strongest gain change of the last block (< 0 reduction, > 0 upward)
@@ -102,7 +103,10 @@ private:
 
     st::dsp::LoudnessMatch match;
     bool offline = false;
-    std::atomic<bool> newStart { false };      // setLearned() has been called
+    std::atomic<bool> newStart { false };      // begin from what is kept
+    std::atomic<bool> newlyGiven { false };    // that came with setLearned(), for the settings as they are then
+    std::atomic<bool> fromSilence { false };
+    EngineSettings keptFor;                    // otherwise for these
     std::array<std::atomic<float>, 3 + 3 * kNumSlots> kept {};
 
     std::atomic<st::AnalyzerSource*> tap { nullptr };
@@ -122,6 +126,7 @@ private:
     void beginFromLearned() noexcept;
     void keepLearned() noexcept;
     void store (const LearnedGain&) noexcept;
+    void follow (const EngineSettings& was, const EngineSettings& now) noexcept;
     float expectedChange (const EngineSettings& was, const EngineSettings& now, float& doubt) const noexcept;
 };
 
