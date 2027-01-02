@@ -15,6 +15,7 @@ class LevelDisplay : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     explicit LevelDisplay (StCompProcessor&);
+    ~LevelDisplay() override { letGo(); }       // (the window can close during a drag)
 
     void tick (double dt);
     /** The compressor whose levels, threshold and style it shows. Not while isHeld(): a drag stays with the one it began on. */
@@ -91,6 +92,7 @@ private:
     bool overHandle (juce::Point<float> p) const { return handleBounds().expanded (6.0f, 5.0f).contains (p); }
     bool overThreshold (juce::Point<float>) const;
     void showStyleMenu();
+    void letGo();
     bool updateRaster();
     void layoutChip();
     juce::Rectangle<int> thresholdArea() const;
@@ -110,6 +112,7 @@ class KneeView : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     explicit KneeView (StCompProcessor&, int slot = 0);
+    ~KneeView() override { letGo(); }
     static constexpr int largeSize = 154, smallSize = 87;
 
     /** 0 = small, 1 = large; its bounds follow that (SlotRow). */
@@ -164,6 +167,7 @@ private:
     juce::Rectangle<float> barArea() const;
     bool isLarge() const noexcept { return grown > 0.5f; }
     void updateHelp();
+    void letGo();
     juce::Point<float> dot() const;
     void paintStill (juce::Graphics&);
     void rebuild (juce::Rectangle<float>);

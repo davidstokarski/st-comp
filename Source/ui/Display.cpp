@@ -338,7 +338,9 @@ void LevelDisplay::mouseDrag (const juce::MouseEvent& e)
     setParam (proc, id (ids::threshold), juce::jlimit (limits::thresholdMin, limits::thresholdMax, dragStartDb - trail.move (e).y * rangeDb / getPlot().getHeight()));
 }
 
-void LevelDisplay::mouseUp (const juce::MouseEvent&)
+void LevelDisplay::mouseUp (const juce::MouseEvent&) { letGo(); }
+
+void LevelDisplay::letGo()
 {
     if (! dragging) return;
     dragging = false;
@@ -549,12 +551,18 @@ void KneeView::mouseDrag (const juce::MouseEvent& e)
 void KneeView::mouseUp (const juce::MouseEvent& e)
 {
     if (! dragging) return;
+    letGo();
+    pointer.end (e);
+    repaint();
+}
+
+void KneeView::letGo()
+{
+    if (! dragging) return;
     dragging = false;
     gesture (proc, slotId (slot, ids::threshold), false);
     gesture (proc, slotId (slot, ids::ratio), false);
     st::gesture::nameStep (proc.param (slotId (slot, std::abs (trailSoFar.x) > std::abs (trailSoFar.y) ? ids::threshold : ids::ratio)), &proc.undoManager);
-    pointer.end (e);
-    repaint();
 }
 
 //==============================================================================

@@ -327,6 +327,43 @@ void testSwitches()
     w.set (ids::scListen, 1.0f);        says ("Listen");
 }
 
+/** The window closes while something is held: every gesture ends, and what was only listened to is off again. */
+void testClosedWhileHeld()
+{
+    std::cout << "  closed while something is held\n";
+    struct Gestures : juce::AudioProcessorParameter::Listener
+    {
+        int open = 0;
+        void parameterValueChanged (int, float) override {}
+        void parameterGestureChanged (int, bool begins) override { open += begins ? 1 : -1; }
+    };
+    static const char* const names[] = { "a knob", "Delta", "the threshold line", "the knee", "Listen", "the side chain's bell" };
+    for (int what = 0; what < 6; ++what)
+    {
+        Window w;
+        w.p.addSlot();
+        w.e->openSidechain();
+        w.frames();
+        Gestures g;
+        for (auto* q : w.p.getParameters()) q->addListener (&g);
+        juce::Component* c = nullptr;
+        juce::Point<float> at;
+        if (what == 0) c = w.e->getControlPanel().getKnob (ids::ratio);
+        if (what == 1) c = chip (*w.ed, ids::delta);
+        if (what == 2) { c = &w.e->getLevelDisplay(); at = w.e->getLevelDisplay().handleBounds().getCentre(); }
+        if (what == 3) { c = &w.e->getSlotRow().getTile (1); at = { 70.0f, 90.0f }; }
+        if (what == 4) c = chip (*w.ed, slotId (1, ids::scListen));
+        if (what == 5) { auto& side = w.e->getSidechainPopover()->getDisplay(); side.tick (0.01); c = &side; at = side.getHandleBounds (1).getCentre(); }
+        if (at.isOrigin()) at = c->getLocalBounds().toFloat().getCentre();
+        c->mouseDown (mouseEvent (*c, at));
+        const int held = g.open;
+        w.ed.reset();
+        check (held > 0 && g.open == 0, juce::String (names[what]) + ": " + juce::String (held) + " gestures while held, " + juce::String (g.open) + " afterwards");
+        check (w.plain (ids::delta) < 0.5f && w.plain (slotId (1, ids::scListen)) < 0.5f, juce::String (names[what]) + ": nothing is left listening");
+        for (auto* q : w.p.getParameters()) q->removeListener (&g);
+    }
+}
+
 /** The card in the multiview has the selected compressor's controls. */
 void testCard()
 {
@@ -358,6 +395,7 @@ int runRackWindowTests (int& numChecks)
     testWhoseControls();
     testSelection();
     testSwitches();
+    testClosedWhileHeld();
     testCard();
     std::cout << "  " << checks << " checks, " << failures << " failures\n";
     numChecks += checks;
