@@ -308,16 +308,16 @@ static void testEngine()
                 e.setQuality (q);
                 e.prepare (sr, 64, 2);
                 EngineSettings s;
-                s.comp = baseSettings (stcomp::Style::fetAll);
-                s.character = (int) Character::tube;
-                s.drive = 0.5f;
-                s.lookaheadMs = la;
+                s.slots[0].comp = baseSettings (stcomp::Style::fetAll);
+                s.slots[0].character = (int) Character::tube;
+                s.slots[0].drive = 0.5f;
+                s.slots[0].lookaheadMs = la;
                 s.bypass = mode == 0;
-                s.mix = mode == 0 ? 1.0f : 0.0f;
+                s.slots[0].mix = mode == 0 ? 1.0f : 0.0f;
                 e.setSettings (s);
                 e.reset();
                 const int L = e.getLatencySamples();
-                check (L == e.latencyFor (q, la), "latencyFor matches the running latency");
+                check (L == e.latencyFor (q, s), "latencyFor matches the running latency");
                 juce::Random rng (3);
                 std::vector<float> in;
                 auto out = runEngine (e, 64 * 200, [&] (int) { const float v = (rng.nextFloat() * 2.0f - 1.0f) * 0.5f; in.push_back (v); return std::array<float, 2> { v, v }; });
@@ -334,12 +334,12 @@ static void testEngine()
         Engine e;
         e.prepare (sr, 64, 2);
         EngineSettings s;
-        s.comp = baseSettings (stcomp::Style::clean);
-        s.comp.thresholdDb = -20.0f;
-        s.comp.ratio = 100.0f;
-        s.comp.kneeDb = 0.0f;
-        s.comp.attackMs = lookaheadMs > 0.0f ? lookaheadMs * 0.3f : 1.0f;
-        s.lookaheadMs = lookaheadMs;
+        s.slots[0].comp = baseSettings (stcomp::Style::clean);
+        s.slots[0].comp.thresholdDb = -20.0f;
+        s.slots[0].comp.ratio = 100.0f;
+        s.slots[0].comp.kneeDb = 0.0f;
+        s.slots[0].comp.attackMs = lookaheadMs > 0.0f ? lookaheadMs * 0.3f : 1.0f;
+        s.slots[0].lookaheadMs = lookaheadMs;
         e.setSettings (s);
         e.reset();
         const int step = 4800;
@@ -357,8 +357,8 @@ static void testEngine()
         Engine e;
         e.prepare (sr, 64, 2);
         EngineSettings s;
-        s.comp = baseSettings (stcomp::Style::clean);
-        s.comp.thresholdDb = -30.0f;
+        s.slots[0].comp = baseSettings (stcomp::Style::clean);
+        s.slots[0].comp.thresholdDb = -30.0f;
         s.channelMode = (int) m;
         e.setSettings (s);
         e.reset();
@@ -398,9 +398,9 @@ static void testEngine()
             Engine e;
             e.prepare (sr, 64, 2);
             EngineSettings es;
-            es.comp = baseSettings (stcomp::Style::clean);
-            es.comp.thresholdDb = -30.0f;
-            es.sidechain.lowCutHz = lowCut;
+            es.slots[0].comp = baseSettings (stcomp::Style::clean);
+            es.slots[0].comp.thresholdDb = -30.0f;
+            es.slots[0].sidechain.lowCutHz = lowCut;
             e.setSettings (es);
             e.reset();
             runEngine (e, 24000, [&] (int i) { const float v = 0.7f * std::sin ((float) i * 2.0f * juce::MathConstants<float>::pi * 50.0f / 48000.0f); return std::array<float, 2> { v, v }; });
@@ -415,8 +415,8 @@ static void testEngine()
         Engine e;
         e.prepare (sr, 64, 2);
         EngineSettings es;
-        es.listen = true;
-        es.sidechain.lowCutHz = 1000.0f;
+        es.slots[0].listen = true;
+        es.slots[0].sidechain.lowCutHz = 1000.0f;
         e.setSettings (es);
         e.reset();
         auto out = runEngine (e, 24000, [&] (int i) { const float v = 0.7f * std::sin ((float) i * 2.0f * juce::MathConstants<float>::pi * 50.0f / 48000.0f); return std::array<float, 2> { v, v }; });
@@ -430,9 +430,9 @@ static void testEngine()
         Engine e;
         e.prepare (sr, 64, 2);
         EngineSettings es;
-        es.comp = baseSettings (stcomp::Style::pump);
-        es.comp.thresholdDb = -30.0f;
-        es.externalSidechain = true;
+        es.slots[0].comp = baseSettings (stcomp::Style::pump);
+        es.slots[0].comp.thresholdDb = -30.0f;
+        es.slots[0].externalSidechain = true;
         e.setSettings (es);
         e.reset();
         runEngine (e, 24000, [&] (int i) { const float v = 0.05f * std::sin ((float) i * 0.1f); return std::array<float, 2> { v, v }; },
@@ -447,10 +447,10 @@ static void testEngine()
             Engine e;
             e.prepare (sr, 64, 2);
             EngineSettings es;
-            es.comp = baseSettings (stcomp::Style::upward);
-            es.comp.thresholdDb = -20.0f;
-            es.comp.ratio = 2.0f;
-            es.comp.rangeDb = 12.0f;
+            es.slots[0].comp = baseSettings (stcomp::Style::upward);
+            es.slots[0].comp.thresholdDb = -20.0f;
+            es.slots[0].comp.ratio = 2.0f;
+            es.slots[0].comp.rangeDb = 12.0f;
             e.setSettings (es);
             e.reset();
             auto out = runEngine (e, 48000, [&] (int i) { const float v = level * std::sin ((float) i * 0.05f); return std::array<float, 2> { v, v }; });
@@ -489,7 +489,7 @@ static void testProcessor()
                + " (" + juce::String (p.getLatencySamples()) + " vs " + juce::String (p.getEngine().getLatencySamples()) + ")");
         for (int s = 0; s < kNumStyles; ++s)
         {
-            setParam (p, ids::style, (float) s);
+            p.setStyle (0, s);
             setParam (p, ids::character, (float) ((s + q) % 6));
             setParam (p, ids::drive, (float) ((s * 17 + q * 31) % 100));
             setParam (p, ids::channelMode, (float) ((s + q * 2) % 6));

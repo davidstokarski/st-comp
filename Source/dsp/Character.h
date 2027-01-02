@@ -30,6 +30,9 @@ public:
         return character == (int) Character::clean ? 0.0f : -0.45f * juce::jlimit (0.0f, 1.0f, drive01) * 24.0f;
     }
 
+    /** About how much louder Drive makes a signal of this level (dB, mean square), by the curve at rest: what Auto Gain expects when
+        the knob moves, before it has heard it. */
+    static float expectedGainDb (int character, float drive01, float levelDb) noexcept;
     /** Static curve of the Drive stage for one character (for tests / UI). */
     static float shape (int character, float x) noexcept;
     /** The style-colour waveshaper. */
@@ -46,9 +49,13 @@ private:
     st::dsp::Biquad brightPre, brightPost;
     st::dsp::DcBlocker dc;
     float lastTapeHz = -1.0f;
-    float lastDrive = -1.0f, cachedG = 1.0f, cachedNorm = 1.0f, cachedWet = 0.0f;
+    struct DriveLevels { float in = 1.0f, out = 1.0f, wet = 0.0f; };
+    static DriveLevels levelsFor (Character, float drive01) noexcept;
+    DriveLevels driven;                                 // for lastDrive
+    st::dsp::LinearSmoother drive;                      // every step of the knob would be one of the level
+    float lastDrive = -1.0f;
     int lastCharacter = -1;
-    bool driveRuns = false;
+    bool driveRuns = false, fresh = true;
 };
 
 } // namespace stcomp

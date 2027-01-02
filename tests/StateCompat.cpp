@@ -301,6 +301,15 @@ void expectValues (StCompProcessor& p, const Released& rel, const juce::String& 
     }
 }
 
+/** What has come since is at its default: one compressor, its Auto Gain as it was. */
+void expectNothingNew (StCompProcessor& p, const Released& rel, const juce::String& what)
+{
+    Tally t (what + ": parameters added since the release are at their default");
+    for (int i = (int) rel.params.size(); i < p.getParameters().size(); ++i)
+        if (auto* q = ranged (p.getParameters()[i])) t.add (std::abs (q->getValue() - q->getDefaultValue()) < 1.0e-6f, q->paramID);
+    check (p.getNumSlotsOn() == 1 && ! p.isParallel(), what + ": one compressor");
+}
+
 double plainTolerance (double value, const juce::RangedAudioParameter& q)
 {
     const auto& range = q.getNormalisableRange();
@@ -357,7 +366,7 @@ void testParameters (const Released& rel)
     check (p.getBusCount (true) == 2 && p.getBusCount (false) == 1 && p.getBus (true, 1)->getName() == "Sidechain" && ! p.getBus (true, 1)->isEnabledByDefault(),
            "a main input and output and a side chain that is off by default");
     const auto& params = p.getParameters();
-    check (params.size() == (int) rel.params.size(), "28 parameters, now " + juce::String (params.size()));
+    check (params.size() >= (int) rel.params.size(), "the 28 released parameters and what came after them, now " + juce::String (params.size()));
     Tally order ("same parameters at the same index"), names ("parameter names"), steps ("number of steps"), defaults ("defaults"),
           text ("text at fixed points of the range"), typed ("text typed in"), choices ("choices"), hostIds ("host IDs (VST3 / AU automation)"),
           labels ("units"), automatable ("automatable");
@@ -449,6 +458,7 @@ void testStates (const Released& rel)
             st::pumpMessages (0.02);   // stateRestored, the oversampling and latency change
             check (p.getLatencySamples() == rel.latency.at (s), name + " latency " + juce::String (p.getLatencySamples()) + ", was " + juce::String (rel.latency.at (s)));
             expectPlain (p, old, name + " plain values");
+            expectNothingNew (p, rel, name);
 
             // opening the editor must not touch any of it
             openEditor (p, name);
@@ -467,7 +477,7 @@ void testStates (const Released& rel)
             expectUi (q.uiState, old, name + " after another save and load");
             expectPlain (q, old, name + " plain values after another save and load");
             check (q.getLatencySamples() == rel.latency.at (s), name + " latency when loaded before playback");
-            check (a.plain.size() == rel.params.size(), name + " saves every parameter");
+            check (a.plain.size() >= rel.params.size() && std::all_of (rel.params.begin(), rel.params.end(), [&a] (auto& r) { return a.plain.count (r.id) == 1; }), name + " saves every parameter");
             check (a.presetName == old.presetName && a.presetIndex == old.presetIndex, name + " keeps its preset");
 
             // what the AU saved
@@ -540,6 +550,7 @@ void testPresets (const Released& rel)
             st::pumpMessages (0.01);
             check (q.presets.loadPresetFile (temp.getFile()), what + " loads");
             expectValues (q, rel, state, what + " has the old values");
+            expectNothingNew (q, rel, what);
             expectUi (q.uiState, Saved (session (v, "ui_24_2")), what + " leaves the window alone");
             check (q.presets.getCurrentName() == name, what + " name");
         }
@@ -563,6 +574,8 @@ void testPresets (const Released& rel)
             auto* q = p.apvts.getParameter (r.id);
             const auto it = preset.values.find (r.id);
             if (q == nullptr) t.add (false, r.id + " is gone");
+            // the one thing that isn't as released: Init begins with the channels linked by half, as a new instance does
+            else if (preset.name == "Init" && r.id == "stereo_link") t.isNear (q->convertFrom0to1 (q->getValue()), 50.0, 1.0e-4, r.id);
             else if (it == preset.values.end()) t.isNear (q->getValue(), r.def, kReloadTolerance, r.id);
             else t.isNear (q->convertFrom0to1 (q->getValue()), it->second, plainTolerance (it->second, *q), r.id);
         }
@@ -974,7 +987,8 @@ void testOldBinaries (const Released& rel)
         for (int i = 0; i < 40; ++i)
         {
             StCompProcessor p;
-            for (auto* q : p.getParameters()) q->setValueNotifyingHost (random.nextFloat());
+            for (auto& r : rel.params) p.param (r.id).setValueNotifyingHost (random.nextFloat());
+            p.param ("auto_gain_mode").setValueNotifyingHost (0.0f);       // (a new instance measures; the released one can't)
             p.param ("style").setValueNotifyingHost ((float) (i % 13) / 12.0f);
             for (auto* id : { "bypass", "sc_listen" }) p.param (id).setValueNotifyingHost (0.0f);
             p.param ("sc_external").setValueNotifyingHost (i % 8 == 7 ? 1.0f : 0.0f);

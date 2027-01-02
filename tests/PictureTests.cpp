@@ -872,7 +872,7 @@ int runWindowTests (int& numChecks)
             same ("style " + juce::String ((int) style) + " between a frame and its painting");
         }
     }
-    for (int k = 0; k < kNumStyles; k += 3) { set (ids::style, (float) k); play (40, 0.4f); same ("style " + juce::String (k), k % 2 == 0); }
+    for (int k = 0; k < kNumStyles; k += 3) { p.setStyle (0, k); play (40, 0.4f); same ("style " + juce::String (k), k % 2 == 0); }
     set (ids::style, (float) (int) stcomp::Style::upward);   play (90, 0.1f);     same ("upward gain", true);
     set (ids::style, 0.0f);                                               same ("the first style again");
     e.setDisplay (24.0f, 2.0f);                     play (20, 0.4f);     same ("another range and time", true);

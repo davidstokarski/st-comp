@@ -27,14 +27,44 @@ public:
     stcomp::Engine& getEngine() noexcept { return engine; }
     const stcomp::Engine& getEngine() const noexcept { return engine; }
 
-    int getStyle() const noexcept { return refs.style.getInt(); }
-    bool isUpward() const noexcept { return stcomp::getStyleInfo (getStyle()).upward; }
+    // ---- the compressors of the rack, 0..3 (any thread)
+    bool isSlotOn (int slot) const noexcept { return slot <= 0 || refs.slots[(size_t) slot].on.getBool(); }
+    bool isSlotBypassed (int slot) const noexcept { return refs.slots[(size_t) slot].bypass.getBool(); }
+    int getNumSlotsOn() const noexcept;
+    bool isParallel() const noexcept { return refs.routing.getInt() == (int) stcomp::Routing::parallel; }
+    /** The style that plays: `style`, or one of those that came later. */
+    int getStyle (int slot = 0) const noexcept;
+    bool isUpward (int slot = 0) const noexcept { return stcomp::getStyleInfo (getStyle (slot)).upward; }
     /** Compressor settings as the parameters say now (knee display, tests). */
-    stcomp::CompSettings getCompSettings() const noexcept;
-    stcomp::SidechainSettings getSidechainSettings() const noexcept;
+    stcomp::CompSettings getCompSettings (int slot = 0) const noexcept;
+    stcomp::SidechainSettings getSidechainSettings (int slot = 0) const noexcept;
+
+    /** The compressor that the window shows, or the next one that is there. Kept with the session, not part of presets. */
+    int getSelectedSlot() const noexcept;
+    void setSelectedSlot (int slot);
+
+    // ---- what the window does with them (message thread), each one undo step
+    void setStyle (int slot, int style);
+    /** A new compressor, as Init has it, in the first free place; it is the selected one then. -1 if all are in use. */
+    int addSlot();
+    /** Takes one out (not the first). The others stay where they are: automation belongs to a place in the rack. */
+    void removeSlot (int slot);
+    void resetSlot (int slot);
+    /** Gives `to` the settings of `from`, and takes it into use. */
+    void copySlot (int from, int to);
+    /** Two compressors change places: how their order in the chain is changed. */
+    void swapSlots (int a, int b);
+
     double getSampleRateOrDefault() const noexcept { return getSampleRate() > 0.0 ? getSampleRate() : 48000.0; }
 
-    /** What the detector hears before the side-chain EQ (main input, or the side-chain input when External is on). */
+    void reset() override { engine.startAgain(); }
+    void prepareState (juce::ValueTree& state, const juce::ValueTree& saved, Origin) const override;
+    void stateRestored() override;
+    void addToSession (juce::ValueTree& window) const override;
+    void takeFromSession (const juce::ValueTree& window) override;
+
+    /** What the detector of the selected compressor hears before its side-chain EQ (the main input, the compressor before it, or the
+        side-chain input when External is on). */
     st::AnalyzerSource sidechainAnalyzer;
 
     /** Applies a pending oversampling / lookahead change now (normally done asynchronously on the message thread). */
@@ -44,15 +74,25 @@ private:
     stcomp::Engine engine;
     struct Refs
     {
-        st::params::Ref style, inGain, threshold, ratio, knee, range, attack, release, autoRelease, hold, lookahead,
-                        character, drive, mix, outGain, autoGain, link, channelMode, scExt, scListen, scGain, scLowCut,
-                        scHighCut, scBellFreq, scBellGain, scBellQ, quality, bypass;
+        struct Slot
+        {
+            st::params::Ref on, bypass, style, extraStyle, threshold, ratio, knee, range, attack, release, releaseFast, autoRelease, hold, lookahead,
+                            character, drive, mix, outGain, link, scExt, scListen, scGain, scLowCut, scHighCut, scBellFreq, scBellGain, scBellQ;
+        };
+        std::array<Slot, stcomp::kNumSlots> slots;       // (the first one's `on` isn't bound: it always is)
+        st::params::Ref inGain, autoGain, autoGainMode, channelMode, quality, bypass, delta, routing, rackGain;
         void bind (juce::AudioProcessorValueTreeState&);
     } refs;
     st::params::ChangeWatcher watcher { apvts };
     std::atomic<bool> prepared { false };
+    std::atomic<int> selectedSlot { 0 };
 
+    stcomp::EngineSettings readSettings() const noexcept;
     void updateEngineSettings() noexcept;
+    static juce::StringArray latencyIds();
+    void asOneStep (const juce::String& name, const std::function<void()>& change);
+    void set (const juce::String& id, float normalised);
+    void setToInit (int slot);
     void parameterChanged (const juce::String&, float) override { triggerAsyncUpdate(); }
     void handleAsyncUpdate() override { applyPendingChanges(); }
 

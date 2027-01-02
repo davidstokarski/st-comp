@@ -200,6 +200,18 @@ namespace
                                 Family::vintage, s, Harmonics::diode, 0.05f, 0.012f, 0.4f));
         }
 
+        // Channel VCA: the compressor of a mixing desk's channel. Leans to the peaks, over-easy knee, catches big jumps faster.
+        {
+            auto s = feedForward (0.65f, 3.0f);
+            s.kneeAdd = 6.0f;
+            s.programmeAttack = true;
+            s.minAttackMs = 0.5f;
+            v.push_back (style ("Channel VCA", "Console channel: firm, quick, close",
+                                "Feed-forward VCA of a mixing desk's channel strip: a soft knee, an attack that is faster the further the "
+                                "level jumps and a plain exponential release. Firmer than Glue, rounder than Punch. Vocals, drums, guitars.",
+                                Family::vintage, s, Harmonics::odd, 0.015f, 0.004f, 0.1f));
+        }
+
         jassert ((int) v.size() == kNumStyles);
         return v;
     }
@@ -211,10 +223,10 @@ const StyleInfo& getStyleInfo (int s)
     return styles[(size_t) juce::jlimit (0, kNumStyles - 1, s)];
 }
 
-juce::StringArray getStyleNames()
+juce::StringArray getReleasedStyleNames()
 {
     juce::StringArray s;
-    for (int i = 0; i < kNumStyles; ++i) s.add (getStyleInfo (i).name);
+    for (int i = 0; i < kReleasedStyles; ++i) s.add (getStyleInfo (i).name);
     return s;
 }
 

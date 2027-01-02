@@ -226,6 +226,7 @@ void Compressor::prepare (double sampleRate, int maxBlockSize)
         for (auto& t : stage) t.assign ((size_t) juce::jmax (1, maxBlockSize), 0.0f);
     silence.assign ((size_t) juce::jmax (1, maxBlockSize), 0.0f);
     rows.assign ((size_t) (4 * (juce::jmax (1, maxBlockSize) + 1)), 0.0f);
+    range.prepare (fs, 20.0);
     setSettings (settings);
     reset();
 }
@@ -233,6 +234,7 @@ void Compressor::prepare (double sampleRate, int maxBlockSize)
 void Compressor::reset() noexcept
 {
     for (auto& s : state) s = StageState {};
+    range.setCurrentAndTarget (settings.rangeDb);
     detectorDb = -120.0f;
 }
 
@@ -245,6 +247,7 @@ void Compressor::setSettings (const CompSettings& s) noexcept
 {
     const bool styleChanged = s.style != settings.style;
     settings = s;
+    range.setTarget (s.rangeDb);
     const auto& info = getStyleInfo (s.style);
     numStages = 0;
     for (int i = 0; i < kMaxStages; ++i)
@@ -266,7 +269,8 @@ void Compressor::setSettings (const CompSettings& s) noexcept
         c.rmsPlan.set (1.0 - (double) c.rms, (double) c.rms, 1.0 - (double) c.rms, (double) c.rms);
         c.releaseMs = release;
         // programme-dependent release: a fast stage recovers short peaks, a slow stage holds sustained compression
-        c.fastRel = coeff (juce::jmax (10.0f, release * 0.35f));
+        // (not below 10 ms, but for a release below 5 ms, which comes down to it from there)
+        c.fastRel = coeff (juce::jmax (s.releaseMs < limits::releaseMin ? juce::jmin (10.0f, release * 2.0f) : 10.0f, release * 0.35f));
         c.slowAtt = coeff (juce::jlimit (150.0f, 1500.0f, release * 10.0f));
         c.slowRel = coeff (release * 3.0f);
         // opto: fast part of the release (about half the reduction) and the slower attack of the slow part
@@ -274,7 +278,7 @@ void Compressor::setSettings (const CompSettings& s) noexcept
         c.optoSlowAtt = coeff (attack * 3.0f);
         c.smooth = coeff (spec.gainSmoothMs);
         // linear release: `release` = time to recover 10 dB
-        c.ratePerSample = (float) (10.0 / ((double) juce::jmax (1.0f, release) * 0.001 * fs));
+        c.ratePerSample = (float) (10.0 / ((double) juce::jmax (0.1f, release) * 0.001 * fs));
         ++numStages;
     }
     holdSamples = (int) std::lround ((double) juce::jmax (0.0f, s.holdMs) * 0.001 * fs);
@@ -1446,7 +1450,7 @@ void Compressor::computeGain (const float* const* detector, int numCh, int n) no
     }
     lastLinkedMono = false;
 
-    const bool limited = settings.rangeDb < limits::rangeUnlimited;
+    const bool rangeMoves = range.isSmoothing(), limited = rangeMoves || settings.rangeDb < limits::rangeUnlimited;
     if (curves[0].feedback)
     {
         if (loopIsTouchy (0) || (numStages == 2 && loopIsTouchy (1))) runTouchyFeedback (numCh, n);
@@ -1502,7 +1506,15 @@ void Compressor::computeGain (const float* const* detector, int numCh, int n) no
             std::memcpy (gains[1].data(), gains[0].data(), (size_t) n * sizeof (float));
     }
 
-    if (limited)
+    if (rangeMoves)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const float r = range.getNext();
+            for (int c = 0; c < numCh; ++c) gains[(size_t) c][(size_t) i] = limitRange (gains[(size_t) c][(size_t) i], r);
+        }
+    }
+    else if (limited)
     {
         const float r = juce::jmax (0.0f, settings.rangeDb);
         const int todoCh = lastLinkedMono ? 1 : numCh;

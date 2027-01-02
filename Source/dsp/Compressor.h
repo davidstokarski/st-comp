@@ -13,7 +13,7 @@ struct CompSettings
     float kneeDb = 6.0f;
     float rangeDb = 60.0f;       // >= limits::rangeUnlimited = no limit
     float attackMs = 10.0f;
-    float releaseMs = 100.0f;
+    float releaseMs = 100.0f;    // 0.1 on
     float holdMs = 0.0f;
     bool autoRelease = false;
     float stereoLink = 1.0f;     // 0..1
@@ -104,6 +104,7 @@ private:
 
     CompSettings settings;
     double fs = 48000.0;
+    st::dsp::LinearSmoother range { limits::rangeMax };            // works after the ballistics: without this every step of the knob is one of the gain
     int numStages = 1, holdSamples = 0;
     std::array<StageCurve, kMaxStages> curves;
     std::array<StageCoeffs, kMaxStages> coeffs;

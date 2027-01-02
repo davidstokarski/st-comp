@@ -33,6 +33,35 @@ float CharacterStage::harmonicShape (Harmonics h, float x) noexcept
     return h == Harmonics::none ? x : Colour::shape (kindOf (h), x);
 }
 
+CharacterStage::DriveLevels CharacterStage::levelsFor (Character ch, float drive01) noexcept
+{
+    DriveLevels l;
+    l.in = st::dsp::dbToGain (drive01 * 24.0f);
+    l.out = Colour::levelAfter (kindOf (ch), l.in);
+    l.wet = juce::jmin (1.0f, drive01 * 6.0f);
+    return l;
+}
+
+float CharacterStage::expectedGainDb (int character, float drive01, float levelDb) noexcept
+{
+    const auto ch = (Character) character;
+    if (ch == Character::clean || drive01 <= 0.0005f) return 0.0f;
+    const auto l = levelsFor (ch, drive01);
+    // music is spread about like noise: a few points of that, both ways, because the curves aren't even
+    constexpr float at[] = { 0.5f, 1.2f, 2.1f }, often[] = { 0.55f, 0.35f, 0.1f };
+    const float rms = st::dsp::dbToGain (levelDb);
+    float before = 0.0f, after = 0.0f, mean = 0.0f;
+    for (int i = 0; i < 3; ++i)
+        for (float sign : { -1.0f, 1.0f })
+        {
+            const float x = sign * at[i] * rms, y = x + l.wet * (l.out * Colour::shape (kindOf (ch), l.in * x) - x);
+            before += often[i] * x * x;
+            after += often[i] * y * y;
+            mean += 0.5f * often[i] * y;
+        }
+    return st::dsp::powerToDb (juce::jmax (1.0e-12f, after - mean * mean) / juce::jmax (1.0e-12f, before));
+}
+
 void CharacterStage::prepare (double sampleRate, int numChannels)
 {
     fs = sampleRate > 0.0 ? sampleRate : 48000.0;
@@ -47,6 +76,7 @@ void CharacterStage::prepare (double sampleRate, int numChannels)
     brightPre.setParameters (st::dsp::BiquadType::highShelf, fs, brightHz, 0.7071, 9.0);
     brightPost.setParameters (st::dsp::BiquadType::highShelf, fs, brightHz, 0.7071, -6.0);
     dc.prepare (fs, numChannels, 8.0);
+    drive.prepare (fs, 20.0);
     reset();
 }
 
@@ -54,6 +84,7 @@ void CharacterStage::reset() noexcept
 {
     styleHarmonics = Harmonics::none;   // both start at rest when they are next needed
     driveRuns = false;
+    fresh = true;
     tapeLp.reset();
     brightPre.reset();
     brightPost.reset();
@@ -68,9 +99,14 @@ void CharacterStage::process (float* const* data, int numCh, int n, Harmonics ha
     if (n <= 0) return;
     drive01 = juce::jlimit (0.0f, 1.0f, drive01);
     const auto ch = (Character) juce::jlimit (0, 5, character);
-    const bool driving = ch != Character::clean && drive01 > 0.0005f;
+    if (fresh || (int) ch != lastCharacter) drive.setCurrentAndTarget (drive01);
+    else                                    drive.setTarget (drive01);
+    fresh = false;
+    const bool driveMoves = drive.isSmoothing();
+    const bool driving = ch != Character::clean && (driveMoves || drive01 > 0.0005f);
     const bool colouring = harmonics != Harmonics::none && (colourFrom > 1.0e-5f || colourTo > 1.0e-5f);
 
+    auto from = driven;
     if (driving)
     {
         if (! driveRuns || (int) ch != lastCharacter)
@@ -80,14 +116,11 @@ void CharacterStage::process (float* const* data, int numCh, int n, Harmonics ha
             brightPre.reset();
             brightPost.reset();
         }
-        if (! juce::exactlyEqual (drive01, lastDrive) || (int) ch != lastCharacter)
-        {
-            lastDrive = drive01;
-            lastCharacter = (int) ch;
-            cachedG = dbToGain (drive01 * 24.0f);
-            cachedNorm = Colour::levelAfter (kindOf (ch), cachedG);
-            cachedWet = juce::jmin (1.0f, drive01 * 6.0f);
-        }
+        const float atStart = driveMoves ? drive.getCurrent() : drive01, atEnd = driveMoves ? drive.skip (n) : drive01;
+        if (! juce::exactlyEqual (atStart, lastDrive) || (int) ch != lastCharacter) driven = levelsFor (ch, atStart);
+        from = driven;
+        if (driveMoves) driven = levelsFor (ch, atEnd);
+        drive01 = lastDrive = atEnd;
         if (ch == Character::tape)
         {
             const float hz = (float) juce::jmin (fs * 0.45, 20000.0 - 7000.0 * (double) drive01);
@@ -95,6 +128,7 @@ void CharacterStage::process (float* const* data, int numCh, int n, Harmonics ha
         }
     }
     driveRuns = driving;
+    lastCharacter = (int) ch;
     if (colouring && styleHarmonics != harmonics)
         for (auto& c : styleColour) c.reset (kindOf (harmonics));
     styleHarmonics = colouring ? harmonics : Harmonics::none;
@@ -129,18 +163,26 @@ void CharacterStage::process (float* const* data, int numCh, int n, Harmonics ha
         {
             for (int c = 0; c < numCh; ++c) std::copy_n (data[c] + start, len, y[c]);
             if (ch == Character::bright) filter (brightPre, y, len);
+            auto level = [&] (float* x, float DriveLevels::* which) noexcept
+            {
+                const float a = from.*which, rise = driveMoves ? (driven.*which - a) / (float) n : 0.0f;
+                if (rise == 0.0f) for (int i = 0; i < len; ++i) x[i] *= a;
+                else              for (int i = 0; i < len; ++i) x[i] *= a + rise * (float) (start + i);
+            };
             for (int c = 0; c < numCh; ++c)
             {
-                for (int i = 0; i < len; ++i) y[c][i] *= cachedG;
+                level (y[c], &DriveLevels::in);
                 driveColour[(size_t) c].process (kindOf (ch), y[c], len);
-                for (int i = 0; i < len; ++i) y[c][i] *= cachedNorm;
+                level (y[c], &DriveLevels::out);
             }
             if (ch == Character::bright)    filter (brightPost, y, len);
             else if (ch == Character::tape) filter (tapeLp, y, len);
             for (int c = 0; c < numCh; ++c)
             {
                 float* x = data[c] + start;
-                for (int i = 0; i < len; ++i) x[i] += cachedWet * (y[c][i] - x[i]);
+                const float rise = driveMoves ? (driven.wet - from.wet) / (float) n : 0.0f;
+                if (rise == 0.0f) for (int i = 0; i < len; ++i) x[i] += from.wet * (y[c][i] - x[i]);
+                else              for (int i = 0; i < len; ++i) x[i] += (from.wet + rise * (float) (start + i)) * (y[c][i] - x[i]);
             }
         }
     }

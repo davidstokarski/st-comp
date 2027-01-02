@@ -3,89 +3,161 @@
 namespace stcomp
 {
 
+//==============================================================================
+juce::String LearnedGain::toString() const
+{
+    juce::StringArray a { juce::String (match.gainDb), juce::String (match.levelDb), juce::String (match.seconds) };
+    for (auto& l : levels) for (float v : { l.middle, l.variance, l.weight }) a.add (juce::String (v));
+    return a.joinIntoString (" ");
+}
+
+LearnedGain LearnedGain::fromString (const juce::String& text)
+{
+    const auto a = juce::StringArray::fromTokens (text, " ", {});
+    LearnedGain g;
+    if (a.size() != 3 + 3 * kNumSlots) return g;
+    auto at = [&a] (int i, float lo, float hi) { const float v = a[i].getFloatValue(); return std::isfinite (v) ? juce::jlimit (lo, hi, v) : lo; };
+    g.match = { at (0, st::dsp::LoudnessMatch::leastDb, st::dsp::LoudnessMatch::mostDb), at (1, -120.0f, 60.0f), at (2, 0.0f, (float) st::dsp::LoudnessMatch::memory) };
+    for (int s = 0; s < kNumSlots; ++s)
+        g.levels[(size_t) s] = { at (3 + 3 * s, -120.0f, 60.0f), at (4 + 3 * s, 0.0f, 2500.0f), at (5 + 3 * s, 0.0f, 1.0e6f) };
+    return g;
+}
+
+LearnedGain Engine::getLearned() const noexcept
+{
+    auto at = [this] (int i) { return kept[(size_t) i].load (std::memory_order_relaxed); };
+    LearnedGain g;
+    g.match = { at (0), at (1), at (2) };
+    for (int s = 0; s < kNumSlots; ++s) g.levels[(size_t) s] = { at (3 + 3 * s), at (4 + 3 * s), at (5 + 3 * s) };
+    return g;
+}
+
+void Engine::setLearned (const LearnedGain& g) noexcept
+{
+    store (g);
+    newStart = true;
+}
+
+void Engine::store (const LearnedGain& g) noexcept
+{
+    auto put = [this] (int i, float v) { kept[(size_t) i].store (v, std::memory_order_relaxed); };
+    put (0, g.match.gainDb);
+    put (1, g.match.levelDb);
+    put (2, g.match.seconds);
+    for (int s = 0; s < kNumSlots; ++s)
+    {
+        const auto& l = g.levels[(size_t) s];
+        put (3 + 3 * s, l.middle);
+        put (4 + 3 * s, l.variance);
+        put (5 + 3 * s, l.weight);
+    }
+}
+
+void Engine::keepLearned() noexcept
+{
+    if (newStart) return;             // (somebody has just given us something newer)
+    LearnedGain g;
+    g.match = match.getLearned();
+    for (int s = 0; s < kNumSlots; ++s) g.levels[(size_t) s] = slots[(size_t) s].levels;
+    store (g);
+}
+
+void Engine::beginFromLearned() noexcept
+{
+    const auto g = getLearned();
+    match.start (g.match);
+    for (int s = 0; s < kNumSlots; ++s) slots[(size_t) s].levels = g.levels[(size_t) s];
+    makeupDb.store (match.getGainDb(), std::memory_order_relaxed);
+    matchGain.setTarget (settings.autoGain ? st::dsp::dbToGain (match.getGainDb()) : 1.0f);
+}
+
+void Engine::setOffline (bool b) noexcept
+{
+    if (b != std::exchange (offline, b)) newStart = true;
+}
+
+//==============================================================================
 void Engine::prepare (double sampleRate, int maxBlockSize, int numChannels)
 {
     fs = sampleRate > 0.0 ? sampleRate : 48000.0;
     maxBlock = juce::jmax (1, maxBlockSize);
     channels = juce::jlimit (1, 2, numChannels);
 
-    oversampler.prepare (fs, maxBlock, channels, 3);
-    oversampler.setFactorIndex (quality);
+    for (auto& s : slots) s.prepare (fs, maxBlock, channels, quality);
+    rawDelay.prepare (channels, kNumSlots * slots[0].getMaxLatency() + 1);
 
-    int maxOs = 0;
-    for (int q = 0; q < 4; ++q) maxOs = juce::jmax (maxOs, oversampler.getLatencySamples (q));
-    maxLookahead = (int) std::ceil ((double) limits::lookaheadMaxMs * 0.001 * fs);
-    lookahead.prepare (channels, maxLookahead + 1);
-    rawDelay.prepare (channels, maxLookahead + maxOs + 1);
-
-    comp.prepare (fs, maxBlock);
-    character.prepare (fs * (double) st::dsp::Oversampler::factorForIndex (quality), channels);
-    scEq.prepare (fs, channels);
-
-    raw.setSize (channels, maxBlock, false, true, true);
-    detector.setSize (channels, maxBlock, false, true, true);
-    listenBuf.setSize (channels, maxBlock, false, true, true);
+    for (auto* b : { &raw, &sum, &branch, &deltaBuf }) b->setSize (channels, maxBlock, false, true, true);
     inGainRamp.assign ((size_t) maxBlock, 1.0f);
 
-    for (auto* s : { &inGain, &outGain, &makeup, &mixAmount, &bypassAmount, &listenAmount })
-        s->prepare (fs, 20.0);
+    for (auto* s : { &inGain, &bypassAmount, &listenAmount, &deltaAmount, &rackGain, &matchGain, &untouched }) s->prepare (fs, 20.0);
+    passage.prepare (fs, 10.0);
+    match.prepare (fs);
 
     frameLength = juce::jmax (16, juce::roundToInt (fs * 0.004));
     history.setFrameRate (fs / frameLength);
+    for (auto& s : slots) s.history.setFrameRate (fs / frameLength);
     prepared = true;
+    for (int i = 0; i < kNumSlots; ++i) slots[(size_t) i].setSettings (settings.slots[(size_t) i]);
     applySettings();
     reset();
 }
 
 void Engine::reset() noexcept
 {
-    comp.reset();
-    character.reset();
-    scEq.reset();
-    oversampler.reset();
-    lookahead.reset();
+    parallel = settings.parallel;
+    for (auto& s : slots) { s.active = false; s.reset(); }
+    arrange (true);
     rawDelay.reset();
     inGain.setCurrentAndTarget (st::dsp::dbToGain (settings.inputDb));
-    outGain.setCurrentAndTarget (st::dsp::dbToGain (settings.outputDb));
-    mixAmount.setCurrentAndTarget (settings.mix);
     bypassAmount.setCurrentAndTarget (settings.bypass ? 1.0f : 0.0f);
-    listenAmount.setCurrentAndTarget (settings.listen ? 1.0f : 0.0f);
-    makeup.setCurrentAndTarget (st::dsp::dbToGain (makeupDb.load()));
-    lastColour = 0.0f;
+    listenAmount.setCurrentAndTarget (listenAmount.getTarget());
+    deltaRuns = settings.delta;
+    deltaWarmUp = 0;
+    deltaAmount.setCurrentAndTarget (settings.delta ? 1.0f : 0.0f);
+    rackGain.setCurrentAndTarget (st::dsp::dbToGain (settings.rackDb));
+    passage.setCurrentAndTarget (1.0f);
+    newStart = false;
+    if (settings.measured) beginFromLearned();
+    matchGain.setCurrentAndTarget (matchGain.getTarget());
     frameCount = 0;
     frameIn = frameOut = frameGr = 0.0f;
     frameDet = -120.0f;
 }
 
-int Engine::latencyFor (int q, float lookaheadMs) const noexcept
+int Engine::latencyFor (int q, const EngineSettings& s) const noexcept
 {
-    const int la = juce::jlimit (0, maxLookahead, (int) std::lround ((double) juce::jmax (0.0f, lookaheadMs) * 0.001 * fs));
-    return la + oversampler.getLatencySamples (juce::jlimit (0, 3, q));
-}
-
-void Engine::updateLatency() noexcept
-{
-    lookaheadSamples = juce::jlimit (0, maxLookahead, (int) std::lround ((double) juce::jmax (0.0f, settings.lookaheadMs) * 0.001 * fs));
-    latency = lookaheadSamples + oversampler.getLatencySamples (quality);
-    lookahead.setDelay (lookaheadSamples);
-    rawDelay.setDelay (latency);
+    int chain = 0, longest = 0;
+    for (auto& slot : s.slots)
+        if (slot.on)
+        {
+            const int l = slots[0].lookaheadFor (slot.lookaheadMs) + slots[0].oversamplingLatency (q);
+            chain += l;
+            longest = juce::jmax (longest, l);
+        }
+    return s.parallel ? longest : chain;
 }
 
 void Engine::setQuality (int index)
 {
     quality = juce::jlimit (0, 3, index);
     if (! prepared) return;
-    oversampler.setFactorIndex (quality);
-    character.prepare (fs * (double) st::dsp::Oversampler::factorForIndex (quality), channels);
-    oversampler.reset();
-    lookahead.reset();
+    for (auto& s : slots) s.setQuality (quality);
     rawDelay.reset();
-    updateLatency();
+    arrange (true);
 }
 
 void Engine::setSettings (const EngineSettings& s) noexcept
 {
     if (s == settings) return;   // called for every chunk: nothing below needs doing while nothing moves
+    if (s.measured && settings.measured && match.knowsAnything())
+    {
+        float doubt = 0.0f;
+        const float change = expectedChange (settings, s, doubt);
+        match.expect (change, doubt);
+        makeupDb.store (match.getGainDb(), std::memory_order_relaxed);
+    }
+    for (int i = 0; i < kNumSlots; ++i)
+        if (! (s.slots[(size_t) i] == settings.slots[(size_t) i])) slots[(size_t) i].setSettings (s.slots[(size_t) i]);
     settings = s;
     applySettings();
 }
@@ -93,20 +165,173 @@ void Engine::setSettings (const EngineSettings& s) noexcept
 void Engine::applySettings() noexcept
 {
     const auto& s = settings;
-    comp.setSettings (s.comp);
-    scEq.setSettings (s.sidechain);
     inGain.setTarget (st::dsp::dbToGain (s.inputDb));
-    outGain.setTarget (st::dsp::dbToGain (s.outputDb));
-    mixAmount.setTarget (juce::jlimit (0.0f, 1.0f, s.mix));
+    rackGain.setTarget (st::dsp::dbToGain (s.rackDb));
     bypassAmount.setTarget (s.bypass ? 1.0f : 0.0f);
-    listenAmount.setTarget (s.listen ? 1.0f : 0.0f);
 
-    float mk = 0.0f;
-    if (s.autoGain)
-        mk = Compressor::autoMakeupDb (s.comp) + CharacterStage::driveCompensationDb (s.character, s.drive);
-    makeupDb.store (mk, std::memory_order_relaxed);
-    makeup.setTarget (st::dsp::dbToGain (mk));
-    if (prepared) updateLatency();
+    bool listens = false;
+    for (int i = kNumSlots; --i >= 0;)
+        if (s.slots[(size_t) i].on && s.slots[(size_t) i].listen) { listenSlot = i; listens = true; }
+    listenAmount.setTarget (listens ? 1.0f : 0.0f);
+
+    // the estimate belongs to each compressor, the measurement to all of them together
+    for (int i = 0; i < kNumSlots; ++i)
+    {
+        const auto& slot = s.slots[(size_t) i];
+        float mk = 0.0f;
+        if (s.autoGain && ! s.measured)
+            mk = Compressor::autoMakeupDb (slot.comp) + CharacterStage::driveCompensationDb (slot.character, slot.drive);
+        slots[(size_t) i].makeup.setTarget (st::dsp::dbToGain (mk));
+        if (i == 0 && ! s.measured) makeupDb.store (mk, std::memory_order_relaxed);
+    }
+    matchGain.setTarget (s.autoGain && s.measured ? st::dsp::dbToGain (match.getGainDb()) : 1.0f);
+
+    if (! prepared) return;
+    arrange (false);
+    if (s.delta && ! deltaRuns)
+    {
+        deltaRuns = true;
+        deltaWarmUp = latency;
+        for (auto& slot : slots) slot.clearDelta();
+    }
+    deltaAmount.setTarget (s.delta && deltaWarmUp <= 0 ? 1.0f : 0.0f);
+}
+
+/** Which compressors run, what share each has, and how late everything is. */
+void Engine::arrange (bool atOnce) noexcept
+{
+    int audible = 0, running = 0;
+    for (int i = 0; i < kNumSlots; ++i)
+    {
+        const auto& s = settings.slots[(size_t) i];
+        audible += s.on && ! s.bypass ? 1 : 0;
+        running += s.on || slots[(size_t) i].active ? 1 : 0;
+    }
+    if (settings.parallel == parallel)  passage.setTarget (1.0f);
+    else if (atOnce || running < 2)     parallel = settings.parallel;      // (one alone is the same either way)
+    else                                passage.setTarget (0.0f);          // process() goes on from there
+
+    int chain = 0, longest = 0;
+    for (int i = 0; i < kNumSlots; ++i)
+        if (settings.slots[(size_t) i].on)
+        {
+            const int l = slots[(size_t) i].getLatencySamples();
+            chain += l;
+            longest = juce::jmax (longest, l);
+        }
+    latency = parallel ? longest : chain;
+    rawDelay.setDelay (latency);
+
+    auto move = [atOnce] (st::dsp::LinearSmoother& s, float target) { if (atOnce) s.setCurrentAndTarget (target); else s.setTarget (target); };
+    int before = 0;
+    for (int i = 0; i < kNumSlots; ++i)
+    {
+        const auto& s = settings.slots[(size_t) i];
+        auto& slot = slots[(size_t) i];
+        if (s.on && ! slot.active)
+        {
+            slot.reset();
+            slot.share.setCurrentAndTarget (0.0f);
+            slot.active = true;
+        }
+        const int l = slot.getLatencySamples();
+        // one that is taken out fades, unless the rack is no longer as late as it is
+        if (! s.on && slot.active && (atOnce || (parallel ? l > latency : l > 0)))
+        {
+            slot.active = false;
+            slot.share.setCurrentAndTarget (0.0f);
+        }
+        move (slot.share, ! s.on || s.bypass ? 0.0f : parallel ? 1.0f / (float) audible : 1.0f);
+        slot.setPlace (parallel ? 0 : before, parallel ? latency - l : 0);
+        if (s.on) before += l;
+    }
+    move (untouched, parallel && audible == 0 ? 1.0f : 0.0f);
+}
+
+bool Engine::tapsDetector() const noexcept
+{
+    const int shown = tapSlot.load (std::memory_order_relaxed);
+    if (parallel || tap.load (std::memory_order_relaxed) == nullptr || ! slots[(size_t) shown].active || settings.slots[(size_t) shown].externalSidechain) return false;
+    for (int i = 0; i < shown; ++i) if (slots[(size_t) i].active) return true;
+    return false;
+}
+
+//==============================================================================
+/** How much louder or quieter the wet signal is going to be (dB, without the output gains). Each compressor's curve over the levels
+    its detector has heard, which move by what changes in front of it. */
+float Engine::expectedChange (const EngineSettings& was, const EngineSettings& now, float& doubt) const noexcept
+{
+    const st::dsp::LevelSpread* known = nullptr;
+    int knownSlot = 0;
+    for (int i = 0; i < kNumSlots && known == nullptr; ++i)
+        if (slots[(size_t) i].levels.weight > 0.0f && ! was.slots[(size_t) i].externalSidechain) { known = &slots[(size_t) i].levels; knownSlot = i; }
+
+    // gains of one compressor, its input `shift` dB above the levels
+    auto gainOf = [] (const SlotSettings& s, const st::dsp::LevelSpread& levels, float shift)
+    {
+        if (! s.on || s.bypass) return 0.0f;
+        return levels.through ([&] (float db)
+        {
+            const float in = db + shift, gr = Compressor::staticGainDb (s.externalSidechain ? db : in, s.comp);
+            // (a detector hears peaks: the signal itself is about 6 dB lower)
+            const float wet = st::dsp::dbToGain (gr + CharacterStage::expectedGainDb (s.character, s.drive, in + gr - 6.0f));
+            return st::dsp::gainToDb (1.0f + s.mix * (wet - 1.0f));
+        });
+    };
+
+    std::array<float, kNumSlots> gainWas {}, gainNow {}, fedWas {}, fedNow {};
+    float upWas = 0.0f, upNow = 0.0f;
+    for (size_t i = 0; i < kNumSlots; ++i)
+    {
+        const auto& a = was.slots[i];
+        const auto& b = now.slots[i];
+        fedWas[i] = upWas;
+        const bool own = slots[i].levels.weight > 0.0f;
+        if (! own && known == nullptr) continue;
+        const auto& levels = own ? slots[i].levels : *known;
+        const float ownShift = own ? 0.0f : upWas - fedWas[(size_t) knownSlot];
+        gainWas[i] = gainOf (a, levels, ownShift);
+        fedNow[i] = upNow;
+        gainNow[i] = gainOf (b, levels, ownShift + upNow - upWas + now.inputDb - was.inputDb);
+        if (! was.parallel && a.on && ! a.bypass) upWas += gainWas[i] + a.outputDb;
+        if (! now.parallel && b.on && ! b.bypass) upNow += gainNow[i] + b.outputDb;
+
+        // what can't be foreseen
+        if (a.on != b.on || ! b.on) continue;
+        if (a.comp.style != b.comp.style || a.externalSidechain != b.externalSidechain) doubt = juce::jmax (doubt, 0.5f);
+        auto timing = b.comp;
+        timing.thresholdDb = a.comp.thresholdDb;
+        timing.ratio = a.comp.ratio;
+        timing.kneeDb = a.comp.kneeDb;
+        timing.rangeDb = a.comp.rangeDb;
+        if (! (timing == a.comp) || ! (a.sidechain == b.sidechain) || ! juce::exactlyEqual (a.lookaheadMs, b.lookaheadMs)) doubt = juce::jmax (doubt, 0.15f);
+    }
+    if (was.channelMode != now.channelMode) doubt = juce::jmax (doubt, 0.5f);
+
+    auto total = [] (const EngineSettings& s, const std::array<float, kNumSlots>& gain)
+    {
+        float chain = 0.0f, out = 0.0f, wet = 0.0f;
+        for (size_t i = 0; i < kNumSlots; ++i)
+            if (s.slots[i].on && ! s.slots[i].bypass)
+            {
+                const float og = st::dsp::dbToGain (s.slots[i].outputDb);
+                chain += gain[i];
+                out += og;
+                wet += og * st::dsp::dbToGain (gain[i]);
+            }
+        return s.parallel ? (out > 0.0f ? st::dsp::gainToDb (wet / out) : 0.0f) : chain;
+    };
+    return total (now, gainNow) - total (was, gainWas);
+}
+
+//==============================================================================
+/** One compressor, and nothing in use that came with the rack. */
+bool Engine::isPlainSingle() const noexcept
+{
+    for (size_t i = 1; i < kNumSlots; ++i) if (slots[i].active) return false;
+    auto rests = [] (const st::dsp::LinearSmoother& s, float at) { return ! s.isSmoothing() && juce::exactlyEqual (s.getCurrent(), at); };
+    return slots[0].active && rests (slots[0].share, 1.0f) && ! settings.measured && rests (matchGain, 1.0f) && rests (rackGain, 1.0f)
+           && rests (passage, 1.0f) && ! deltaRuns;
 }
 
 void Engine::process (juce::AudioBuffer<float>& main, const juce::AudioBuffer<float>* sidechain, int n) noexcept
@@ -117,13 +342,23 @@ void Engine::process (juce::AudioBuffer<float>& main, const juce::AudioBuffer<fl
     if (n <= 0 || numCh <= 0) return;
     float* d[2] = { main.getWritePointer (0), numCh > 1 ? main.getWritePointer (1) : nullptr };
 
+    if (parallel != settings.parallel && ! passage.isSmoothing())       // faded out: now the other way round
+    {
+        arrange (true);
+        for (auto& s : slots) s.clearPlace();
+        passage.setTarget (1.0f);
+    }
+    if (newStart.exchange (false)) beginFromLearned();
+
     // ---- keep the raw input (bypass / mix dry) when needed; apply input gain & peak in one SIMD pass
+    const bool single = isPlainSingle();
+    const auto& first = slots[0];
     const bool inGainMoves = inGain.isSmoothing();
     const float inGainNow = inGain.getCurrent();
-    const bool anySmoothing = inGainMoves || makeup.isSmoothing() || mixAmount.isSmoothing()
-                              || outGain.isSmoothing() || bypassAmount.isSmoothing() || listenAmount.isSmoothing();
-    const bool listening = settings.listen || listenAmount.isSmoothing() || listenAmount.getCurrent() > 0.0f;
-    const bool needRaw = anySmoothing || latency > 0 || mixAmount.getCurrent() < 1.0f || bypassAmount.getCurrent() > 0.0f;
+    const bool anySmoothing = inGainMoves || first.makeup.isSmoothing() || first.mixAmount.isSmoothing()
+                              || first.outGain.isSmoothing() || bypassAmount.isSmoothing() || listenAmount.isSmoothing();
+    const bool listening = listenAmount.isSmoothing() || listenAmount.getCurrent() > 0.0f;
+    const bool needRaw = ! single || anySmoothing || latency > 0 || first.mixAmount.getCurrent() < 1.0f || bypassAmount.getCurrent() > 0.0f;
 
     float inPeak = 0.0f;
     if (inGainMoves) inGain.fillRamp (inGainRamp.data(), n);
@@ -178,144 +413,52 @@ void Engine::process (juce::AudioBuffer<float>& main, const juce::AudioBuffer<fl
     }
     rawDelay.advance (n);
 
-    // ---- channel mode: which channels are detected and processed (M/S modes work on mid / side)
-    const auto mode = (ChannelMode) juce::jlimit (0, 5, settings.channelMode);
-    const bool stereo = numCh == 2;
-    const bool ms = stereo && (mode == ChannelMode::midSide || mode == ChannelMode::mid || mode == ChannelMode::side);
-    int first = 0, count = numCh;
-    if (stereo && (mode == ChannelMode::mid || mode == ChannelMode::left)) count = 1;
-    if (stereo && (mode == ChannelMode::side || mode == ChannelMode::right)) { first = 1; count = 1; }
+    CompSlot::Block block;
+    block.numCh = numCh;
+    block.n = n;
+    block.mode = (ChannelMode) juce::jlimit (0, 5, settings.channelMode);
+    block.key = sidechain;
+    block.listening = listening;
+    if (single) processSingle (d, block, inGainMoves, inGainNow, anySmoothing);
+    else        processRack (d, block, inGainMoves ? inGain.getCurrent() : inGainNow);
 
-    // ---- detector: avoid copying main -> detector when internal, no SC EQ, no lookahead overwrite, and no M/S/listen
-    const bool ext = settings.externalSidechain && sidechain != nullptr && sidechain->getNumChannels() > 0
-                     && sidechain->getNumSamples() >= n;
-    const bool scActive = scEq.isActive();
-    const float* detRead[2];
-    if (! ext && ! scActive && ! ms && ! listening && lookaheadSamples == 0)
+    // ---- meters + history
+    grDb.store (blockGain, std::memory_order_relaxed);
+    detectorDb.store (blockDetector, std::memory_order_relaxed);
+    frameIn = juce::jmax (frameIn, inPeak);
+    frameOut = juce::jmax (frameOut, blockPeak);
+    frameGr = st::LevelHistory::strongerGain (frameGr, blockGain);
+    frameDet = juce::jmax (frameDet, blockDetector);
+    if (single) slots[0].meter (inPeak, blockPeak, blockGain, blockDetector);
+    frameCount += n;
+    while (frameCount >= frameLength)
     {
-        detRead[0] = d[0];
-        detRead[1] = d[1];
+        frameCount -= frameLength;
+        history.push ({ gainToDb (frameIn, -120.0f), gainToDb (frameOut, -120.0f), frameGr, frameDet });
+        for (auto& s : slots) s.pushFrame();     // in step, so that a display can go from one to the other
+        frameIn = frameOut = frameGr = 0.0f;
+        frameDet = -120.0f;
     }
-    else if (ext && ! scActive && ! ms && ! listening)
-    {
-        detRead[0] = sidechain->getReadPointer (0);
-        detRead[1] = numCh > 1 ? sidechain->getReadPointer (juce::jmin (1, sidechain->getNumChannels() - 1)) : nullptr;
-    }
-    else
-    {
-        float* det[2] = { detector.getWritePointer (0), numCh > 1 ? detector.getWritePointer (1) : nullptr };
-        for (int c = 0; c < numCh; ++c)
-        {
-            if (ext) std::memcpy (det[c], sidechain->getReadPointer (juce::jmin (c, sidechain->getNumChannels() - 1)), (size_t) n * sizeof (float));
-            else     std::memcpy (det[c], d[c], (size_t) n * sizeof (float));
-        }
-        if (scActive) scEq.process (det, numCh, n);
-        if (listening)
-            for (int c = 0; c < numCh; ++c) std::memcpy (listenBuf.getWritePointer (c), det[c], (size_t) n * sizeof (float));
-        if (ms)
-        {
-            encodeMidSide (d[0], d[1], n);
-            encodeMidSide (det[0], det[1], n);
-        }
-        detRead[0] = det[0];
-        detRead[1] = det[1];
-    }
+}
 
-    // ---- lookahead: the audio is late, the detector isn't (when delay == 0, processChannel only keeps ring warm)
-    for (int c = 0; c < numCh; ++c) lookahead.processChannel (c, d[c], n);
-    lookahead.advance (n);
-
-    // ---- gain computer + ballistics (base rate), applied before the colour stage
-    const float* detPtrs[2] = { detRead[first], count > 1 ? detRead[1] : nullptr };
-    comp.computeGain (detPtrs, count, n);
-    float grStrong = 0.0f, grSum = 0.0f;
-    if (count == 2 && comp.wasLinkedMono())
-    {
-        float* x0 = d[0];
-        float* x1 = d[1];
-        const float* g = comp.getGainDb (0);
-        const float* f = comp.getGain (0);
-        Float4 vMin = four (0.0f), vMax = four (0.0f), vSum = four (0.0f);
-        int i = 0;
-        for (; i + 4 <= n; i += 4)
-        {
-            const Float4 vf = load4 (f + i);
-            store4 (x0 + i, load4 (x0 + i) * vf);
-            store4 (x1 + i, load4 (x1 + i) * vf);
-            const Float4 vg = load4 (g + i);
-            vMin = smaller (vMin, vg);
-            vMax = larger (vMax, vg);
-            vSum += vg;
-        }
-        const float lo = juce::jmin (juce::jmin (lane (vMin, 0), lane (vMin, 1)), juce::jmin (lane (vMin, 2), lane (vMin, 3)));
-        const float hi = juce::jmax (juce::jmax (lane (vMax, 0), lane (vMax, 1)), juce::jmax (lane (vMax, 2), lane (vMax, 3)));
-        grStrong = st::LevelHistory::strongerGain (lo, hi);
-        grSum = lane (vSum, 0) + lane (vSum, 1) + lane (vSum, 2) + lane (vSum, 3);
-        for (; i < n; ++i)
-        {
-            x0[i] *= f[i]; x1[i] *= f[i];
-            grStrong = st::LevelHistory::strongerGain (grStrong, g[i]);
-            grSum += g[i];
-        }
-        grSum *= 2.0f;
-    }
-    else
-    {
-        for (int k = 0; k < count; ++k)
-        {
-            float* x = d[first + k];
-            const float* g = comp.getGainDb (k);
-            const float* f = comp.getGain (k);
-            Float4 vMin = four (0.0f), vMax = four (0.0f), vSum = four (0.0f);
-            int i = 0;
-            for (; i + 4 <= n; i += 4)
-            {
-                store4 (x + i, load4 (x + i) * load4 (f + i));
-                const Float4 vg = load4 (g + i);
-                vMin = smaller (vMin, vg);
-                vMax = larger (vMax, vg);
-                vSum += vg;
-            }
-            const float lo = juce::jmin (juce::jmin (lane (vMin, 0), lane (vMin, 1)), juce::jmin (lane (vMin, 2), lane (vMin, 3)));
-            const float hi = juce::jmax (juce::jmax (lane (vMax, 0), lane (vMax, 1)), juce::jmax (lane (vMax, 2), lane (vMax, 3)));
-            grStrong = st::LevelHistory::strongerGain (grStrong, st::LevelHistory::strongerGain (lo, hi));
-            grSum += lane (vSum, 0) + lane (vSum, 1) + lane (vSum, 2) + lane (vSum, 3);
-            for (; i < n; ++i)
-            {
-                x[i] *= f[i];
-                grStrong = st::LevelHistory::strongerGain (grStrong, g[i]);
-                grSum += g[i];
-            }
-        }
-    }
-    const float grMean = grSum / (float) (n * count);
-    if (ms) decodeMidSide (d[0], d[1], n);
-
-    // ---- oversampled colour: the style's harmonics + character drive (bypass oversampler completely at 1x)
-    {
-        const auto& info = getStyleInfo (settings.comp.style);
-        const float colour = Compressor::colourAmount (settings.comp.style, grMean);
-        if (quality == 0)
-        {
-            character.process (d, numCh, n, info.harmonics, lastColour, colour, settings.character, settings.drive);
-        }
-        else
-        {
-            juce::dsp::AudioBlock<float> block (d, (size_t) numCh, (size_t) n);
-            auto up = oversampler.processUp (block);
-            float* upPtrs[2] = { up.getChannelPointer (0), numCh > 1 ? up.getChannelPointer (1) : nullptr };
-            character.process (upPtrs, numCh, (int) up.getNumSamples(), info.harmonics, lastColour, colour,
-                               settings.character, settings.drive);
-            oversampler.processDown (block);
-        }
-        lastColour = colour;
-    }
+/** What ST Comp was with one compressor: do not reorder anything here, old sessions depend on the last bit. */
+void Engine::processSingle (float* const* d, CompSlot::Block block, bool inGainMoves, float inGainNow, bool anySmoothing) noexcept
+{
+    using namespace st::dsp;
+    auto& slot = slots[0];
+    auto& makeup = slot.makeup;
+    auto& mixAmount = slot.mixAmount;
+    auto& outGain = slot.outGain;
+    const int numCh = block.numCh, n = block.n;
+    const bool listening = block.listening;
+    slot.feedDry (d, numCh, n);
+    slot.compress (d, block);
 
     // ---- make-up, mix, output, listen, bypass (fused with outPeak)
     float outPeak = 0.0f;
     {
         const float* rw[2] = { raw.getReadPointer (0), numCh > 1 ? raw.getReadPointer (1) : nullptr };
-        const float* ls[2] = { listenBuf.getReadPointer (0), numCh > 1 ? listenBuf.getReadPointer (1) : nullptr };
+        const float* ls[2] = { slot.getListen (0), numCh > 1 ? slot.getListen (1) : nullptr };
         if (anySmoothing)
         {
             auto finish = [] (float wet, float untouched, float ig, float mx, float og)
@@ -415,21 +558,117 @@ void Engine::process (juce::AudioBuffer<float>& main, const juce::AudioBuffer<fl
         }
     }
 
-    // ---- meters + history
-    grDb.store (grStrong, std::memory_order_relaxed);
-    detectorDb.store (comp.getDetectorDb(), std::memory_order_relaxed);
-    frameIn = juce::jmax (frameIn, inPeak);
-    frameOut = juce::jmax (frameOut, outPeak);
-    frameGr = st::LevelHistory::strongerGain (frameGr, grStrong);
-    frameDet = juce::jmax (frameDet, comp.getDetectorDb());
-    frameCount += n;
-    while (frameCount >= frameLength)
+    blockGain = slot.grDb.load (std::memory_order_relaxed);
+    blockDetector = slot.getCompressor().getDetectorDb();
+    blockPeak = outPeak;
+}
+
+void Engine::processRack (float* const* d, CompSlot::Block block, float inGainNow) noexcept
+{
+    using namespace st::dsp;
+    const int numCh = block.numCh, n = block.n;
+    const bool listening = block.listening, taps = tapsDetector();
+    const float* rw[2] = { raw.getReadPointer (0), numCh > 1 ? raw.getReadPointer (1) : nullptr };
+
+    float* taken[2] = { deltaBuf.getWritePointer (0), numCh > 1 ? deltaBuf.getWritePointer (1) : nullptr };
+    if (deltaRuns) deltaBuf.clear (0, n);
+
+    // ---- the compressors
+    float gr = 0.0f, parts = 0.0f, user = parallel ? 0.0f : 1.0f;        // gain change in dB, as a sum of factors; the output gains
+    blockDetector = -120.0f;
+    bool firstOne = true;
+    if (parallel) sum.clear (0, n);
+    for (int i = 0; i < kNumSlots; ++i)
     {
-        frameCount -= frameLength;
-        history.push ({ st::dsp::gainToDb (frameIn, -120.0f), st::dsp::gainToDb (frameOut, -120.0f), frameGr, frameDet });
-        frameIn = frameOut = frameGr = 0.0f;
-        frameDet = -120.0f;
+        auto& slot = slots[(size_t) i];
+        if (! slot.active) continue;
+        block.listening = listening && i == listenSlot;
+        block.tap = taps && i == tapSlot.load (std::memory_order_relaxed) ? tap.load (std::memory_order_relaxed) : nullptr;
+        if (parallel)
+        {
+            float* b[2] = { branch.getWritePointer (0), numCh > 1 ? branch.getWritePointer (1) : nullptr };
+            for (int c = 0; c < numCh; ++c) std::memcpy (b[c], d[c], (size_t) n * sizeof (float));
+            slot.process (b, block, sum.getArrayOfWritePointers(), deltaRuns ? taken : nullptr);
+        }
+        else slot.process (d, block, nullptr, deltaRuns ? taken : nullptr);
+
+        const float share = slot.share.getCurrent(), strongest = slot.grDb.load (std::memory_order_relaxed), og = slot.outGain.getCurrent();
+        gr += share * strongest;
+        parts += share * dbToGain (strongest);
+        user = parallel ? user + share * og : user * (1.0f + share * (og - 1.0f));
+        if (std::exchange (firstOne, false)) blockDetector = slot.getCompressor().getDetectorDb();
+        if (! settings.slots[(size_t) i].on && ! slot.share.isSmoothing()) slot.active = false;      // faded out
     }
+    if (parallel)
+    {
+        const bool moves = untouched.isSmoothing();
+        if (moves || untouched.getCurrent() > 0.0f)
+        {
+            const float from = untouched.getCurrent() * inGainNow, to = untouched.skip (n) * inGainNow, step = (to - from) / (float) n;
+            for (int c = 0; c < numCh; ++c)
+                for (int i = 0; i < n; ++i) sum.getWritePointer (c)[i] += (from + step * (float) i) * rw[c][i];
+            parts += untouched.getCurrent();
+            user += untouched.getCurrent();
+        }
+        for (int c = 0; c < numCh; ++c) std::memcpy (d[c], sum.getReadPointer (c), (size_t) n * sizeof (float));
+        gr = gainToDb (parts);
+    }
+    blockGain = std::abs (gr) < 1.0e-4f ? 0.0f : gr;
+
+    // ---- measured make-up: all of them against the input, without what the output gains are meant to do
+    if (settings.measured)
+    {
+        const bool moved = match.measure (rw, d, numCh, n, inGainNow, 1.0f / juce::jmax (0.01f, user));
+        const float keep = 1.0f - (float) n / (float) (fs * LoudnessMatch::memory);
+        for (auto& slot : slots)
+            if (slot.active)
+            {
+                const float det = slot.getCompressor().getDetectorDb();
+                slot.levels.add (det, slot.getSettings().externalSidechain ? (float) match.getLastPower() : det > LoudnessMatch::gateDb ? dbToGain (2.0f * det) : 0.0f, keep);
+            }
+        if (moved)
+        {
+            makeupDb.store (match.getGainDb(), std::memory_order_relaxed);
+            if (settings.autoGain) matchGain.setTarget (dbToGain (match.getGainDb()));
+            if (! offline) keepLearned();
+        }
+    }
+
+    // ---- Auto Gain and rack output, Delta, listen, bypass
+    if (deltaRuns && deltaWarmUp > 0 && (deltaWarmUp -= n) <= 0) deltaAmount.setTarget (settings.delta ? 1.0f : 0.0f);
+    const float* ls[2] = { slots[(size_t) listenSlot].getListen (0), numCh > 1 ? slots[(size_t) listenSlot].getListen (1) : nullptr };
+    const bool moves = matchGain.isSmoothing() || rackGain.isSmoothing() || passage.isSmoothing() || deltaAmount.isSmoothing()
+                       || listenAmount.isSmoothing() || bypassAmount.isSmoothing();
+    if (moves)
+        for (int i = 0; i < n; ++i)
+        {
+            const float g = matchGain.getNext() * rackGain.getNext() * passage.getNext(), dl = deltaAmount.getNext(), li = listenAmount.getNext(), bp = bypassAmount.getNext();
+            for (int c = 0; c < numCh; ++c)
+            {
+                float y = g * d[c][i];
+                if (deltaRuns) y += dl * (taken[c][i] - y);
+                if (listening) y += li * (ls[c][i] - y);
+                d[c][i] = y + bp * (rw[c][i] - y);
+            }
+        }
+    else
+    {
+        const float bp = bypassAmount.getCurrent(), li = listening ? listenAmount.getCurrent() : 0.0f, dl = deltaRuns ? deltaAmount.getCurrent() : 0.0f;
+        const float wet = matchGain.getCurrent() * rackGain.getCurrent() * passage.getCurrent() * (1.0f - dl) * (1.0f - li) * (1.0f - bp);
+        const float deltaG = dl * (1.0f - li) * (1.0f - bp), listenG = li * (1.0f - bp);
+        for (int c = 0; c < numCh; ++c)
+        {
+            float* x = d[c];
+            if (! juce::exactlyEqual (wet, 1.0f)) for (int i = 0; i < n; ++i) x[i] *= wet;
+            if (deltaG > 0.0f)  for (int i = 0; i < n; ++i) x[i] += deltaG * taken[c][i];
+            if (listenG > 0.0f) for (int i = 0; i < n; ++i) x[i] += listenG * ls[c][i];
+            if (bp > 0.0f)      for (int i = 0; i < n; ++i) x[i] += bp * rw[c][i];
+        }
+    }
+    if (deltaRuns && ! settings.delta && ! deltaAmount.isSmoothing()) deltaRuns = false;
+
+    blockPeak = 0.0f;
+    for (int c = 0; c < numCh; ++c) blockPeak = juce::jmax (blockPeak, peakOf (d[c], n));
 }
 
 } // namespace stcomp

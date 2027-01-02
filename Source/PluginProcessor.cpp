@@ -9,24 +9,37 @@ using namespace stcomp;
 namespace
 {
     constexpr int kChunk = 64;   // parameter update granularity (samples)
+    constexpr float linkOfInit = 0.5f;
+    const juce::Identifier selectedSlotId ("selectedSlot"), learnedGainId ("learnedGain");
 }
 
 void StCompProcessor::Refs::bind (juce::AudioProcessorValueTreeState& s)
 {
-    style.bind (s, ids::style);             inGain.bind (s, ids::inputGain);
-    threshold.bind (s, ids::threshold);     ratio.bind (s, ids::ratio);
-    knee.bind (s, ids::knee);               range.bind (s, ids::range);
-    attack.bind (s, ids::attack);           release.bind (s, ids::release);
-    autoRelease.bind (s, ids::autoRelease); hold.bind (s, ids::hold);
-    lookahead.bind (s, ids::lookahead);     character.bind (s, ids::character);
-    drive.bind (s, ids::drive);             mix.bind (s, ids::mix);
-    outGain.bind (s, ids::outputGain);      autoGain.bind (s, ids::autoGain);
-    link.bind (s, ids::stereoLink);         channelMode.bind (s, ids::channelMode);
-    scExt.bind (s, ids::scExternal);        scListen.bind (s, ids::scListen);
-    scGain.bind (s, ids::scGain);           scLowCut.bind (s, ids::scLowCut);
-    scHighCut.bind (s, ids::scHighCut);     scBellFreq.bind (s, ids::scBellFreq);
-    scBellGain.bind (s, ids::scBellGain);   scBellQ.bind (s, ids::scBellQ);
-    quality.bind (s, ids::quality);         bypass.bind (s, ids::bypass);
+    for (int i = 0; i < kNumSlots; ++i)
+    {
+        auto& r = slots[(size_t) i];
+        if (i > 0) r.on.bind (s, slotOnId (i));
+        r.bypass.bind (s, slotBypassId (i));
+        auto own = [&s, i] (st::params::Ref& ref, const juce::String& base) { ref.bind (s, slotId (i, base)); };
+        own (r.style, ids::style);              own (r.extraStyle, ids::extraStyle);
+        own (r.threshold, ids::threshold);      own (r.ratio, ids::ratio);
+        own (r.knee, ids::knee);                own (r.range, ids::range);
+        own (r.attack, ids::attack);            own (r.release, ids::release);
+        own (r.releaseFast, ids::releaseFast);  own (r.autoRelease, ids::autoRelease);
+        own (r.hold, ids::hold);                own (r.lookahead, ids::lookahead);
+        own (r.character, ids::character);      own (r.drive, ids::drive);
+        own (r.mix, ids::mix);                  own (r.outGain, ids::outputGain);
+        own (r.link, ids::stereoLink);          own (r.scExt, ids::scExternal);
+        own (r.scListen, ids::scListen);        own (r.scGain, ids::scGain);
+        own (r.scLowCut, ids::scLowCut);        own (r.scHighCut, ids::scHighCut);
+        own (r.scBellFreq, ids::scBellFreq);    own (r.scBellGain, ids::scBellGain);
+        own (r.scBellQ, ids::scBellQ);
+    }
+    inGain.bind (s, ids::inputGain);            autoGain.bind (s, ids::autoGain);
+    autoGainMode.bind (s, ids::autoGainMode);   channelMode.bind (s, ids::channelMode);
+    quality.bind (s, ids::quality);             bypass.bind (s, ids::bypass);
+    delta.bind (s, ids::delta);                 routing.bind (s, ids::routing);
+    rackGain.bind (s, ids::rackGain);
 }
 
 StCompProcessor::StCompProcessor()
@@ -39,15 +52,38 @@ StCompProcessor::StCompProcessor()
     registerFactoryPresets (presets);
     stcomp::style::applyTheme();                   // graphite, warm white and purple
     st::Knob::setDoubleClickEntersValue (true);    // double-click types a value, Cmd-click resets
-    apvts.addParameterListener (ids::quality, this);
-    apvts.addParameterListener (ids::lookahead, this);
+
+    // A new instance measures its Auto Gain and links the channels by half. The defaults are the estimate and all the way, for
+    // sessions from before there was a choice. Nobody has changed anything by that: it is no undo step, and Init isn't modified.
+    set (ids::autoGainMode, 1.0f);
+    set (ids::stereoLink, linkOfInit);
+    apvts.copyState();   // (takes the values into the state now, not with the timer)
+    undoManager.clearUndoHistory();
+    std::vector<float> fresh;
+    for (auto* p : getParameters()) fresh.push_back (p->getValue());
+    presets.slotRestored (fresh);
+    // listening to what the compressors take away is no part of the sound: presets and A/B leave it alone
+    presets.keepParameters = ab.keepParameters = { ids::delta };
+
+    for (auto& id : latencyIds()) apvts.addParameterListener (id, this);
+}
+
+/** What changes the latency. */
+juce::StringArray StCompProcessor::latencyIds()
+{
+    juce::StringArray a { ids::quality, ids::routing };
+    for (int i = 0; i < kNumSlots; ++i)
+    {
+        a.add (slotId (i, ids::lookahead));
+        if (i > 0) a.add (slotOnId (i));
+    }
+    return a;
 }
 
 StCompProcessor::~StCompProcessor()
 {
     unregisterInstance();   // first: views of this instance (elsewhere) still use its members
-    apvts.removeParameterListener (ids::quality, this);
-    apvts.removeParameterListener (ids::lookahead, this);
+    for (auto& id : latencyIds()) apvts.removeParameterListener (id, this);
     cancelPendingUpdate();
 }
 
@@ -77,54 +113,217 @@ void StCompProcessor::applyPendingChanges()
         engine.setQuality (q);
         suspendProcessing (false);
     }
-    setLatencySamples (engine.latencyFor (q, refs.lookahead.get()));
+    setLatencySamples (engine.latencyFor (q, readSettings()));
 }
 
-stcomp::CompSettings StCompProcessor::getCompSettings() const noexcept
+int StCompProcessor::getNumSlotsOn() const noexcept
 {
+    int n = 0;
+    for (int i = 0; i < kNumSlots; ++i) n += isSlotOn (i) ? 1 : 0;
+    return n;
+}
+
+int StCompProcessor::getStyle (int slot) const noexcept
+{
+    const auto& r = refs.slots[(size_t) slot];
+    return styleOf (r.style.getInt(), r.extraStyle.getInt());
+}
+
+stcomp::CompSettings StCompProcessor::getCompSettings (int slot) const noexcept
+{
+    const auto& r = refs.slots[(size_t) slot];
     CompSettings c;
-    c.style = juce::jlimit (0, kNumStyles - 1, refs.style.getInt());
-    c.thresholdDb = refs.threshold.get();
-    c.ratio = refs.ratio.get();
-    c.kneeDb = refs.knee.get();
-    c.rangeDb = refs.range.get();
-    c.attackMs = refs.attack.get();
-    c.releaseMs = refs.release.get();
-    c.holdMs = refs.hold.get();
-    c.autoRelease = refs.autoRelease.getBool();
-    c.stereoLink = refs.link.get() * 0.01f;
+    c.style = getStyle (slot);
+    c.thresholdDb = r.threshold.get();
+    c.ratio = r.ratio.get();
+    c.kneeDb = r.knee.get();
+    c.rangeDb = r.range.get();
+    c.attackMs = r.attack.get();
+    c.releaseMs = r.release.get();
+    if (c.releaseMs < limits::releaseMin + 0.005f) c.releaseMs = r.releaseFast.get();
+    c.holdMs = r.hold.get();
+    c.autoRelease = r.autoRelease.getBool();
+    c.stereoLink = r.link.get() * 0.01f;
     return c;
 }
 
-stcomp::SidechainSettings StCompProcessor::getSidechainSettings() const noexcept
+stcomp::SidechainSettings StCompProcessor::getSidechainSettings (int slot) const noexcept
 {
+    const auto& r = refs.slots[(size_t) slot];
     SidechainSettings s;
-    s.gainDb = refs.scGain.get();
-    s.lowCutHz = refs.scLowCut.get();
-    s.highCutHz = refs.scHighCut.get();
-    s.bellHz = refs.scBellFreq.get();
-    s.bellGainDb = refs.scBellGain.get();
-    s.bellQ = refs.scBellQ.get();
+    s.gainDb = r.scGain.get();
+    s.lowCutHz = r.scLowCut.get();
+    s.highCutHz = r.scHighCut.get();
+    s.bellHz = r.scBellFreq.get();
+    s.bellGainDb = r.scBellGain.get();
+    s.bellQ = r.scBellQ.get();
+    return s;
+}
+
+stcomp::EngineSettings StCompProcessor::readSettings() const noexcept
+{
+    EngineSettings s;
+    for (int i = 0; i < kNumSlots; ++i)
+    {
+        const auto& r = refs.slots[(size_t) i];
+        auto& slot = s.slots[(size_t) i];
+        slot.on = isSlotOn (i);
+        slot.bypass = r.bypass.getBool();
+        slot.comp = getCompSettings (i);
+        slot.outputDb = r.outGain.get();
+        slot.character = juce::jlimit (0, 5, r.character.getInt());
+        slot.drive = r.drive.get() * 0.01f;
+        slot.mix = r.mix.get() * 0.01f;
+        slot.lookaheadMs = r.lookahead.get();
+        slot.sidechain = getSidechainSettings (i);
+        slot.externalSidechain = r.scExt.getBool();
+        slot.listen = r.scListen.getBool();
+    }
+    s.parallel = isParallel();
+    s.inputDb = refs.inGain.get();
+    s.rackDb = refs.rackGain.get();
+    if (std::abs (s.rackDb) < 0.005f) s.rackDb = 0.0f;       // (half a step: 0 dB comes back from 0..1 as -5e-7)
+    s.autoGain = refs.autoGain.getBool();
+    s.measured = refs.autoGainMode.getInt() == (int) AutoGain::measured;
+    s.channelMode = juce::jlimit (0, 5, refs.channelMode.getInt());
+    s.delta = refs.delta.getBool();
+    s.bypass = refs.bypass.getBool();
     return s;
 }
 
 void StCompProcessor::updateEngineSettings() noexcept
 {
-    EngineSettings s;
-    s.comp = getCompSettings();
-    s.inputDb = refs.inGain.get();
-    s.outputDb = refs.outGain.get();
-    s.autoGain = refs.autoGain.getBool();
-    s.character = juce::jlimit (0, 5, refs.character.getInt());
-    s.drive = refs.drive.get() * 0.01f;
-    s.mix = refs.mix.get() * 0.01f;
-    s.lookaheadMs = refs.lookahead.get();
-    s.channelMode = juce::jlimit (0, 5, refs.channelMode.getInt());
-    s.sidechain = getSidechainSettings();
-    s.externalSidechain = refs.scExt.getBool();
-    s.listen = refs.scListen.getBool();
-    s.bypass = refs.bypass.getBool();
-    engine.setSettings (s);
+    engine.setSettings (readSettings());
+    engine.setDetectorTap (&sidechainAnalyzer, getSelectedSlot());
+}
+
+//==============================================================================
+int StCompProcessor::getSelectedSlot() const noexcept
+{
+    const int wanted = juce::jlimit (0, kNumSlots - 1, selectedSlot.load());
+    for (int away = 0; away < kNumSlots; ++away)
+        for (int i : { wanted - away, wanted + away })
+            if (i >= 0 && i < kNumSlots && isSlotOn (i)) return i;
+    return 0;
+}
+
+void StCompProcessor::setSelectedSlot (int slot)
+{
+    selectedSlot = juce::jlimit (0, kNumSlots - 1, slot);
+    uiState.setProperty (selectedSlotId, selectedSlot.load(), nullptr);
+    watcher.mark();
+}
+
+void StCompProcessor::asOneStep (const juce::String& name, const std::function<void()>& change)
+{
+    undoManager.takeValues();                    // what changed until now belongs to the step before
+    undoManager.beginNewTransaction (name);
+    change();
+    undoManager.takeValues();
+    undoManager.beginNewTransaction();
+}
+
+void StCompProcessor::set (const juce::String& id, float normalised)
+{
+    auto& p = param (id);
+    if (juce::exactlyEqual (p.getValue(), normalised)) return;
+    p.beginChangeGesture();
+    p.setValueNotifyingHost (normalised);
+    p.endChangeGesture();
+}
+
+void StCompProcessor::setStyle (int slot, int style)
+{
+    asOneStep ("Style  " + juce::String (getStyleInfo (style).name), [&]
+    {
+        auto& extra = param (slotId (slot, ids::extraStyle));
+        auto& released = param (slotId (slot, ids::style));
+        if (style < kReleasedStyles) set (released.paramID, released.convertTo0to1 ((float) style));
+        set (extra.paramID, extra.convertTo0to1 ((float) juce::jmax (0, style - kReleasedStyles + 1)));
+    });
+}
+
+void StCompProcessor::setToInit (int slot)
+{
+    for (auto& base : getSlotIds())
+    {
+        const auto id = slotId (slot, base);
+        set (id, base == ids::stereoLink ? linkOfInit : param (id).getDefaultValue());
+    }
+    set (slotBypassId (slot), 0.0f);
+}
+
+int StCompProcessor::addSlot()
+{
+    for (int slot = 1; slot < kNumSlots; ++slot)
+        if (! isSlotOn (slot))
+        {
+            asOneStep ("Add Comp " + juce::String (slot + 1), [&] { setToInit (slot); set (slotOnId (slot), 1.0f); });
+            setSelectedSlot (slot);
+            return slot;
+        }
+    return -1;
+}
+
+void StCompProcessor::removeSlot (int slot)
+{
+    if (slot > 0 && isSlotOn (slot)) asOneStep ("Remove Comp " + juce::String (slot + 1), [&] { set (slotOnId (slot), 0.0f); });
+}
+
+void StCompProcessor::resetSlot (int slot)
+{
+    asOneStep ("Reset Comp " + juce::String (slot + 1), [&] { setToInit (slot); });
+}
+
+void StCompProcessor::copySlot (int from, int to)
+{
+    if (from == to) return;
+    asOneStep ("Comp " + juce::String (from + 1) + " to Comp " + juce::String (to + 1), [&]
+    {
+        for (auto& base : getSlotIds()) set (slotId (to, base), base == ids::scListen ? 0.0f : param (slotId (from, base)).getValue());
+        if (to > 0) set (slotOnId (to), 1.0f);
+    });
+}
+
+void StCompProcessor::swapSlots (int a, int b)
+{
+    if (a == b || ! isSlotOn (a) || ! isSlotOn (b)) return;
+    asOneStep ("Swap Comp " + juce::String (a + 1) + " and " + juce::String (b + 1), [&]
+    {
+        auto swap = [&] (const juce::String& first, const juce::String& second)
+        {
+            const float was = param (first).getValue();
+            set (first, param (second).getValue());
+            set (second, was);
+        };
+        for (auto& base : getSlotIds()) swap (slotId (a, base), slotId (b, base));
+        swap (slotBypassId (a), slotBypassId (b));
+    });
+}
+
+//==============================================================================
+void StCompProcessor::prepareState (juce::ValueTree& state, const juce::ValueTree& saved, Origin origin) const
+{
+    if (origin != Origin::factoryPreset) return;
+    auto put = [&state] (const juce::String& id, float plain) { if (auto p = state.getChildWithProperty ("id", id); p.isValid()) p.setProperty ("value", plain, nullptr); };
+    put (ids::autoGainMode, (float) AutoGain::measured);
+    if (st::PresetManager::getNameIn (saved) == "Init") put (ids::stereoLink, 100.0f * linkOfInit);
+}
+
+void StCompProcessor::stateRestored()
+{
+    selectedSlot = juce::jlimit (0, kNumSlots - 1, (int) uiState.getProperty (selectedSlotId, 0));
+    watcher.mark();
+}
+
+void StCompProcessor::addToSession (juce::ValueTree& window) const
+{
+    if (const auto learned = engine.getLearned(); ! learned.isEmpty()) window.setProperty (learnedGainId, learned.toString(), nullptr);
+}
+
+void StCompProcessor::takeFromSession (const juce::ValueTree& window)
+{
+    engine.setLearned (LearnedGain::fromString (window.getProperty (learnedGainId).toString()));
 }
 
 void StCompProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
@@ -177,12 +376,14 @@ void StCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
 
     inputMeter.push (main.getArrayOfReadPointers(), channels, total);
     preAnalyzer.push (main.getArrayOfReadPointers(), channels, total);
-    if (refs.scExt.getBool() && hasSc)
+    if (watcher.take()) updateEngineSettings();
+    engine.setOffline (isNonRealtime());
+
+    if (engine.tapsDetector()) {}                // (the compressor before it makes what it hears: the engine has that)
+    else if (refs.slots[(size_t) getSelectedSlot()].scExt.getBool() && hasSc)
         sidechainAnalyzer.push (sc.getArrayOfReadPointers(), juce::jmin (2, sc.getNumChannels()), total);
     else
         sidechainAnalyzer.push (main.getArrayOfReadPointers(), channels, total);
-
-    if (watcher.take()) updateEngineSettings();
 
     for (int start = 0; start < total; start += kChunk)
     {
@@ -217,7 +418,14 @@ int StCompProcessor::getStripWidth (int height) const
 
 st::InstanceRegistry::Card StCompProcessor::getCard() const
 {
-    return { "Comp", "M2.5 15.5L9 8.5C10.2 7.3 12 6.8 15.5 6.3M9 2.5V5M9 12.5V15.5", juce::String ("compressor ") + stcomp::getStyleInfo (getStyle()).name + (stcomp::getStyleInfo (getStyle()).family == stcomp::Family::vintage ? " vintage" : " modern") };
+    juce::String words ("compressor");
+    for (int i = 0; i < kNumSlots; ++i)
+        if (isSlotOn (i))
+        {
+            const auto& info = getStyleInfo (getStyle (i));
+            words << " " << info.name << (info.family == Family::vintage ? " vintage" : " modern");
+        }
+    return { "Comp", "M2.5 15.5L9 8.5C10.2 7.3 12 6.8 15.5 6.3M9 2.5V5M9 12.5V15.5", words };
 }
 
 juce::AudioProcessorEditor* StCompProcessor::createEditor()

@@ -1,38 +1,47 @@
 #pragma once
-#include "Compressor.h"
-#include "Character.h"
-#include "SidechainEq.h"
+#include "CompSlot.h"
 
 namespace stcomp
 {
 
 struct EngineSettings
 {
-    CompSettings comp;
-    float inputDb = 0.0f, outputDb = 0.0f;
+    EngineSettings() { slots[0].on = true; }
+
+    std::array<SlotSettings, kNumSlots> slots;
+    bool parallel = false;
+    float inputDb = 0.0f, rackDb = 0.0f;
     bool autoGain = false;
-    int character = (int) Character::clean;
-    float drive = 0.0f;          // 0..1
-    float mix = 1.0f;            // 0..1
-    float lookaheadMs = 0.0f;
+    bool measured = false;       // Auto Gain goes by the loudness it measures, not by the curves
     int channelMode = (int) ChannelMode::stereo;
-    SidechainSettings sidechain;
-    bool externalSidechain = false;
-    bool listen = false;         // output what the detector hears
+    bool delta = false;          // output what the compressors take away
     bool bypass = false;
 
     ST_EQUAL_IF_ALL_MEMBERS_ARE (EngineSettings)
 };
 
+/** What the measured Auto Gain has learned, kept with the session so that a render begins where playback was. */
+struct LearnedGain
+{
+    st::dsp::LoudnessMatch::Learned match;
+    std::array<st::dsp::LevelSpread, kNumSlots> levels;
+
+    bool isEmpty() const noexcept { return match.seconds <= 0.0f; }
+    juce::String toString() const;
+    static LearnedGain fromString (const juce::String&);
+};
+
 /** ST Comp's whole signal path, independent of AudioProcessor (offline testable):
 
-      input gain -> [M/S encode] -> detector: main or side-chain input -> side-chain level / EQ -> Compressor gain
-      main -> lookahead delay -> gain on the processed channels -> [M/S decode] -> oversample -> style colour +
-      character drive -> downsample -> auto / make-up gain -> Mix with the (latency-aligned) dry signal
-      -> output gain -> side-chain listen -> bypass cross-fade
+      input gain -> one to four compressors (CompSlot), in series or in parallel (their average)
+      -> measured Auto Gain -> rack output gain -> Delta -> side-chain listen -> bypass cross-fade
 
-    Latency = lookahead + oversampling. prepare() / setQuality() on the message thread; process() in chunks of
-    <= maxBlock on the audio thread (lookahead changes are allocation-free: the delays are sized for the maximum). */
+    A single compressor without any of what came with the rack is what ST Comp was up to 0.3.9, and runs exactly as it did then:
+    input gain -> CompSlot::compress -> estimated make-up -> Mix -> output gain -> listen -> bypass in one pass.
+
+    Latency = lookahead + oversampling of each compressor, added up in series, the longest in parallel. prepare() / setQuality()
+    on the message thread; process() in chunks of <= maxBlock on the audio thread (all settings but the quality may change there:
+    the delays are sized for the maximum). */
 class Engine
 {
 public:
@@ -43,8 +52,8 @@ public:
     void setQuality (int index);
     int getQuality() const noexcept { return quality; }
     int getLatencySamples() const noexcept { return latency; }
-    /** The latency a quality / lookahead combination has at the prepared sample rate (any thread). */
-    int latencyFor (int qualityIndex, float lookaheadMs) const noexcept;
+    /** The latency that settings have with a quality at the prepared sample rate (any thread). */
+    int latencyFor (int qualityIndex, const EngineSettings&) const noexcept;
 
     void setSettings (const EngineSettings&) noexcept;
     const EngineSettings& getSettings() const noexcept { return settings; }
@@ -52,36 +61,68 @@ public:
     /** Processes `main` in place (n <= maxBlockSize). `sidechain` may be null or have 0 channels. */
     void process (juce::AudioBuffer<float>& main, const juce::AudioBuffer<float>* sidechain, int n) noexcept;
 
-    // Meters (any thread)
+    /** One compressor: its meters and its own history. */
+    const CompSlot& getSlot (int index) const noexcept { return slots[(size_t) juce::jlimit (0, kNumSlots - 1, index)]; }
+
+    /** `source` gets what the detector of `slot` hears before its filter, where that is another compressor's output. Otherwise
+        (false from tapsDetector) it is the input or the side chain, as the processor has them. */
+    void setDetectorTap (st::AnalyzerSource* source, int slot) noexcept { tap.store (source); tapSlot.store (slot); }
+    bool tapsDetector() const noexcept;
+
+    /** Measured Auto Gain: what it knows (any thread), and a way to begin from it, with the next block. A render goes on learning,
+        but what it learns isn't kept: every one begins from the same point. */
+    LearnedGain getLearned() const noexcept;
+    void setLearned (const LearnedGain&) noexcept;
+    void setOffline (bool) noexcept;
+    /** Begins from what is kept with the next block. */
+    void startAgain() noexcept { newStart = true; }
+
+    // Meters of the whole rack (any thread)
     std::atomic<float> grDb { 0.0f };          // strongest gain change of the last block (< 0 reduction, > 0 upward)
-    std::atomic<float> detectorDb { -120.0f }; // detector peak of the last block
+    std::atomic<float> detectorDb { -120.0f }; // detector peak of the last block (the first compressor's)
     std::atomic<float> makeupDb { 0.0f };      // current make-up gain (auto)
     st::LevelHistory history;
 
-    const Compressor& getCompressor() const noexcept { return comp; }
-
 private:
     EngineSettings settings;
-    Compressor comp;
-    CharacterStage character;
-    SidechainEq scEq;
-    st::dsp::Oversampler oversampler;
-    st::dsp::DelayLine lookahead, rawDelay;
-    st::dsp::LinearSmoother inGain, outGain, makeup, mixAmount, bypassAmount, listenAmount;
+    std::array<CompSlot, kNumSlots> slots;
+    st::dsp::DelayLine rawDelay;
+    st::dsp::LinearSmoother inGain, bypassAmount, listenAmount, deltaAmount, rackGain, matchGain;
+    st::dsp::LinearSmoother untouched;         // parallel: the input's share, while every compressor is bypassed
+    st::dsp::LinearSmoother passage;           // 1; down to 0 and back where the routing changes
 
-    juce::AudioBuffer<float> raw, detector, listenBuf;
+    juce::AudioBuffer<float> raw, sum, branch, deltaBuf;
     std::vector<float> inGainRamp;
     double fs = 48000.0;
-    int maxBlock = 64, channels = 2, quality = 0, latency = 0, lookaheadSamples = 0, maxLookahead = 0;
-    float lastColour = 0.0f;
-    bool prepared = false;
+    int maxBlock = 64, channels = 2, quality = 0, latency = 0;
+    bool prepared = false, parallel = false;
+    int listenSlot = 0;
+    bool deltaRuns = false;
+    int deltaWarmUp = 0;                       // samples until its delays are full
+
+    st::dsp::LoudnessMatch match;
+    bool offline = false;
+    std::atomic<bool> newStart { false };      // setLearned() has been called
+    std::array<std::atomic<float>, 3 + 3 * kNumSlots> kept {};
+
+    std::atomic<st::AnalyzerSource*> tap { nullptr };
+    std::atomic<int> tapSlot { 0 };
 
     // history frame accumulation
     int frameLength = 192, frameCount = 0;
     float frameIn = 0.0f, frameOut = 0.0f, frameGr = 0.0f, frameDet = -120.0f;
 
     void applySettings() noexcept;
-    void updateLatency() noexcept;
+    void arrange (bool atOnce) noexcept;
+    bool isPlainSingle() const noexcept;
+    void processSingle (float* const* d, CompSlot::Block, bool inGainMoves, float inGainNow, bool anySmoothing) noexcept;
+    void processRack (float* const* d, CompSlot::Block, float inGainNow) noexcept;
+    float blockGain = 0.0f, blockDetector = -120.0f, blockPeak = 0.0f;   // of the block just processed
+
+    void beginFromLearned() noexcept;
+    void keepLearned() noexcept;
+    void store (const LearnedGain&) noexcept;
+    float expectedChange (const EngineSettings& was, const EngineSettings& now, float& doubt) const noexcept;
 };
 
 } // namespace stcomp

@@ -4,9 +4,16 @@
 namespace stcomp
 {
 
-/** The compression styles. The order is permanent: it is the `style` parameter's value. */
-enum class Style { clean, glue, mastering, vocal, punch, pump, upward, fet, fetAll, opto, la76, variMu, diode };
-constexpr int kNumStyles = 13;
+/** The compression styles. The order is permanent: the first thirteen are the `style` parameter's values, those after them the
+    `extra_style` parameter's from 1 on. (Hosts store automation as 0..1, so that a longer list would play other styles.) */
+enum class Style { clean, glue, mastering, vocal, punch, pump, upward, fet, fetAll, opto, la76, variMu, diode, channelVca };
+constexpr int kReleasedStyles = 13, kNumStyles = 14;
+/** The style that two parameter values stand for. */
+constexpr int styleOf (int style, int extraStyle) noexcept
+{
+    const int s = extraStyle > 0 && extraStyle <= kNumStyles - kReleasedStyles ? kReleasedStyles - 1 + extraStyle : style;
+    return s < 0 ? 0 : s >= kNumStyles ? kNumStyles - 1 : s;
+}
 
 enum class Family { modern, vintage };
 
@@ -69,7 +76,8 @@ struct StyleInfo
 };
 
 const StyleInfo& getStyleInfo (int style);
-juce::StringArray getStyleNames();
+/** The entries of the `style` parameter. */
+juce::StringArray getReleasedStyleNames();
 
 /** A categorised menu of the styles (item IDs = style + 1) for the Style dropdown. */
 juce::PopupMenu buildStyleMenu (int currentStyle);
