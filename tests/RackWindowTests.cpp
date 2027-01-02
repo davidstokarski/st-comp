@@ -374,7 +374,7 @@ void testWheel()
     w.ed->addToDesktop (juce::ComponentPeer::windowIsTemporary);
     w.settle();
     w.frames();
-    auto turn = [&w] (juce::Component& c, juce::Point<float> at, int notches, int mods = 0) { st::testing::turnWheel (*w.ed, c, at, notches, mods, [&w] { w.frames (2); }); };
+    auto turn = [&w] (juce::Component& c, juce::Point<float> at, int notches, int mods = 0) { st::testing::turnWheel (c, at, notches, [&w] { st::pumpMessages (0.005); w.frames (2); }, mods); };
     const auto shift = (int) juce::ModifierKeys::shiftModifier;
     auto near = [] (float a, float b, float e) { return std::abs (a - b) < e; };
     const auto threshold = slotId (1, ids::threshold), low = slotId (1, ids::scLowCut), high = slotId (1, ids::scHighCut), q = slotId (1, ids::scBellQ);
