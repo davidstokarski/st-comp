@@ -36,7 +36,8 @@ Plugin-specific notes:
   `st::LevelHistory` the displays read, one for the rack and one per slot. One compressor with nothing new in use runs
   `Engine::processSingle`, which is 0.3.9 to the last bit (`--sound` compares 286 renders): don't reorder arithmetic there.
   The measured Auto Gain is `st::dsp::LoudnessMatch`; what it has learned goes with the session (`addToSession`), a render
-  begins from it and doesn't change it, so renders repeat. Oversampling changes re-prepare on the message thread
+  begins from it and doesn't change it, so renders repeat. `Engine::expectChange` foresees what a moved control does to the level,
+  from the levels each detector has heard and how far its compressor really follows its curve. Oversampling changes re-prepare on the message thread
   (`StCompProcessor::applyPendingChanges`); lookahead changes are allocation-free, the host latency is updated
   asynchronously.
 - The level history classes (`st::LevelHistory`, `st::HistoryReader`, `st::SmoothScroll`, `st::HistoryPaths`,

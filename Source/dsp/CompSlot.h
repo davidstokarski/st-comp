@@ -75,10 +75,13 @@ public:
     {
         for (int c = 0; c < numCh; ++c) dryDelay.feedChannel (c, x[c], n);
         dryDelay.advance (n);
+        waitRuns = false;
     }
 
     const float* getListen (int ch) const noexcept { return listenBuf.getReadPointer (ch); }
     const Compressor& getCompressor() const noexcept { return comp; }
+    /** The gain change of the last block on average. */
+    float getMeanGainDb() const noexcept { return meanGain; }
 
     st::dsp::LinearSmoother outGain, makeup, mixAmount;
     st::dsp::LinearSmoother share;           // of the rack: 0 or 1 in series, one of as many as there are in parallel
@@ -107,7 +110,8 @@ private:
     std::vector<float> mixRamp, shareRamp;
     double fs = 48000.0;
     int maxBlock = 64, channels = 2, quality = 0, lookaheadSamples = 0, maxLookahead = 0, maxLatency = 0, wait = 0;
-    float lastColour = 0.0f;
+    bool waitRuns = false;                       // waitDelay holds what was heard last
+    float lastColour = 0.0f, meanGain = 0.0f;
     float frameIn = 0.0f, frameOut = 0.0f, frameGr = 0.0f, frameDet = -120.0f;
 
     void placeDelays() noexcept;

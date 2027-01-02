@@ -485,6 +485,159 @@ void testAutoGain()
     }
 }
 
+/** The measured gain while something is switched or moved: never a jump into loud sound. */
+void testAutoGainSwitched()
+{
+    std::cout << "  measured Auto Gain, switched and moved\n";
+    const double fs = 48000.0;
+    auto one = [] (float threshold, float attack)
+    {
+        EngineSettings s;
+        s.autoGain = s.measured = true;
+        s.slots[0].comp = comp (stcomp::Style::clean, threshold, 10.0f);
+        s.slots[0].comp.attackMs = attack;
+        return s;
+    };
+    auto louder = [&] (const Stereo& out, const Stereo& in, double a, double b) { return (float) (signals::loudness (out, (int) (a * fs), (int) (b * fs), fs) - signals::loudness (in, (int) (a * fs), (int) (b * fs), fs)); };
+    const auto drums = signals::all()[1].make (fs, 8.0), voice = signals::all()[3].make (fs, 8.0);
+
+    for (auto* in : { &drums, &voice })
+        for (float attack : { 30.0f, 100.0f })
+        {
+            const auto what = juce::String (in == &drums ? "drums" : "voice") + ", attack " + juce::String (attack, 0) + " ms: ";
+            auto s = one (-40.0f, attack);
+            Ready r (s);
+            run (r.e, *in);
+            const float learned = r.e.makeupDb.load();
+            s.slots[0].bypass = true;
+            r.e.setSettings (s);
+            check (std::abs (r.e.makeupDb.load()) < 0.001f, what + "the only compressor bypassed: no gain at once (" + juce::String (r.e.makeupDb.load(), 2) + " dB)");
+            const auto off = run (r.e, *in);
+            check (std::abs (louder (off, *in, 1.0, 8.0)) < 0.3f, what + "and the input's loudness");
+            s.slots[0].bypass = false;
+            r.e.setSettings (s);
+            check (std::abs (r.e.makeupDb.load() - learned) < 1.0f, what + "on again with the gain it had (" + juce::String (r.e.makeupDb.load(), 2) + " dB, " + juce::String (learned, 2) + " before)");
+            const float first = louder (run (r.e, *in), *in, 0.0, 1.0);
+            check (first < 2.0f, what + "no louder than without it (" + juce::String (first, 2) + " LU)");
+        }
+
+    // many small moves are one large one, also while nothing plays
+    const auto music = signals::all()[6].make (fs, 8.0);
+    for (int what = 0; what < 4; ++what)
+    {
+        static const char* const names[] = { "input down", "input up", "the threshold before another compressor", "the side chain's level" };
+        float gain[2] {};
+        for (int way = 0; way < 2; ++way)
+        {
+            auto s = one (what == 1 ? 0.0f : -20.0f, 5.0f);
+            if (what == 2) { s.slots[1].on = true; s.slots[1].comp = comp (stcomp::Style::clean, -24.0f); }
+            if (what == 3) s.slots[0].sidechain.gainDb = 12.0f;
+            Ready r (s);
+            run (r.e, music);
+            const int steps = way == 0 ? 1 : 400;
+            run (r.e, Stereo { std::vector<float> (48000), std::vector<float> (48000) }, nullptr, [&] (int at)
+            {
+                const float x = (float) (at / 64 + 1) / (float) steps;
+                if (x > 1.0f) return;
+                if (what < 2)  s.inputDb = (what == 0 ? -24.0f : 24.0f) * x;
+                if (what == 2) s.slots[0].comp.thresholdDb = -20.0f - 30.0f * x;
+                if (what == 3) s.slots[0].sidechain.gainDb = 12.0f - 24.0f * x;
+                r.e.setSettings (s);
+            });
+            gain[way] = r.e.makeupDb.load();
+            auto in = music;
+            for (auto& c : in) for (auto& v : c) v *= st::dsp::dbToGain (s.inputDb);
+            auto out = run (r.e, music);
+            const float settled = r.e.makeupDb.load();
+            check (std::abs (gain[way] - settled) < 2.5f, juce::String (names[what]) + (way == 0 ? ", at once" : ", dragged") + " in silence: the gain is there when it plays (" + juce::String (gain[way], 2) + " dB, " + juce::String (settled, 2) + " in the end)");
+        }
+        check (std::abs (gain[0] - gain[1]) < 0.3f, juce::String (names[what]) + ": dragged as at once");
+    }
+
+    // a control under automation doesn't make the gain swim
+    {
+        auto s = one (-30.0f, 10.0f);
+        Ready r (s);
+        run (r.e, drums);
+        float lo = 100.0f, hi = -100.0f;
+        run (r.e, drums, nullptr, [&] (int at)
+        {
+            s.slots[0].comp.attackMs = 10.0f + 2.0f * (float) std::sin (at * 1.0e-4);
+            r.e.setSettings (s);
+            lo = juce::jmin (lo, r.e.makeupDb.load());
+            hi = juce::jmax (hi, r.e.makeupDb.load());
+        });
+        check (hi - lo < 1.0f, "an automated attack moves the gain by " + juce::String (hi - lo, 2) + " dB");
+    }
+}
+
+void setPlain (StCompProcessor&, const juce::String& id, float);
+Stereo play (StCompProcessor&, const Stereo&, int block = 512);
+
+/** What is broken for a moment is forgotten soon: the sound after it, also when a control moves then, is as it was. */
+void testBadInput()
+{
+    const auto music = signals::all()[6].make (48000.0, 6.0);
+    for (float bad : { std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), 1.0e30f, 1.0e12f, 100.0f })
+    {
+        StCompProcessor p;
+        p.setPlayConfigDetails (2, 2, 48000.0, 512);
+        p.prepareToPlay (48000.0, 512);
+        p.addSlot();
+        setPlain (p, ids::autoGain, 1.0f);
+        setPlain (p, ids::threshold, -30.0f);
+        play (p, music);
+        const float before = p.getEngine().makeupDb.load();
+        play (p, { std::vector<float> (9600, bad), std::vector<float> (9600, bad) });
+        play (p, music);
+        play (p, music);
+        setPlain (p, ids::ratio, 4.1f);
+        const auto out = play (p, music);
+        bool finite = true;
+        for (auto& c : out) for (float x : c) finite = finite && std::isfinite (x);
+        const float after = p.getEngine().makeupDb.load();
+        check (finite && std::abs (after - before) < 1.5f, "after " + juce::String (bad) + " at the input: " + juce::String (after, 2) + " dB, " + juce::String (before, 2) + " before");
+    }
+}
+
+/** Delays that had nothing to do for a while hold nothing old when they are needed again. */
+void testNothingStale()
+{
+    const auto loud = noise (24000, 0.9f);
+    const Stereo silence { std::vector<float> (48000), std::vector<float> (48000) };
+    {
+        auto s = rack (2, true);
+        for (auto& slot : s.slots) { slot.comp = comp (stcomp::Style::clean, 0.0f, 1.0f); slot.character = (int) Character::clean; }
+        s.slots[1].lookaheadMs = 20.0f;
+        Ready r (s);
+        run (r.e, loud);
+        s.slots[1].on = false;
+        r.e.setSettings (s);
+        run (r.e, loud);
+        run (r.e, silence);
+        s.slots[1].on = true;
+        r.e.setSettings (s);
+        const float peak = worst (run (r.e, silence), silence, 0, 0);
+        check (peak < 1.0e-6f, "a second compressor with lookahead in parallel, in silence, is silent (" + juce::String (peak, 4) + ")");
+    }
+    {
+        auto s = rack (2, false);
+        s.slots[1].comp = comp (stcomp::Style::clean, -30.0f, 20.0f);
+        s.slots[1].externalSidechain = true;
+        s.slots[0].lookaheadMs = 20.0f;
+        Ready r (s);
+        run (r.e, loud, &loud);
+        s.slots[0].lookaheadMs = 0.0f;
+        r.e.setSettings (s);
+        run (r.e, noise (48000), &silence);
+        s.slots[0].lookaheadMs = 20.0f;
+        r.e.setSettings (s);
+        float most = 0.0f;
+        run (r.e, noise (48000), &silence, [&] (int) { most = juce::jmin (most, r.e.getSlot (1).grDb.load()); });
+        check (most > -0.1f, "a silent key behind new lookahead does nothing (" + juce::String (most, 2) + " dB)");
+    }
+}
+
 void testReleaseBelowFive()
 {
     std::cout << "  release below 5 ms\n";
@@ -525,7 +678,7 @@ std::vector<float> valuesOf (StCompProcessor& p)
     return v;
 }
 
-Stereo play (StCompProcessor& p, const Stereo& in, int block = 512)
+Stereo play (StCompProcessor& p, const Stereo& in, int block)
 {
     Stereo out = in;
     juce::MidiBuffer midi;
@@ -655,6 +808,9 @@ void testActions()
     }
     step ("copy", [&] { p.copySlot (0, 3); }, [&] { return p.isSlotOn (3) && std::abs (plain (p, slotId (3, ids::threshold)) + 33.0f) < 0.01f; });
     check (p.addSlot() == -1, "there is no fifth");
+    p.change (slotBypassId (3), 1.0f);
+    p.removeSlot (3);
+    step ("copy to where a bypassed one was", [&] { p.copySlot (0, 3); }, [&] { return p.isSlotOn (3) && ! p.isSlotBypassed (3); });
     step ("swap", [&] { p.swapSlots (0, 2); }, [&] { return p.getStyle (0) == (int) stcomp::Style::fet && std::abs (plain (p, slotId (2, ids::threshold)) + 33.0f) < 0.01f; });
     step ("remove", [&] { p.removeSlot (1); }, [&] { return ! p.isSlotOn (1) && p.isSlotOn (2) && p.isSlotOn (3); });
     step ("reset", [&] { p.resetSlot (0); }, [&] { return p.getStyle (0) == 0 && std::abs (plain (p, ids::threshold) - p.param (ids::threshold).convertFrom0to1 (p.param (ids::threshold).getDefaultValue())) < 0.01f; });
@@ -780,6 +936,9 @@ int runRackTests (int& numChecks)
     testSwitching();
     testDelta();
     testAutoGain();
+    testAutoGainSwitched();
+    testBadInput();
+    testNothingStale();
     testReleaseBelowFive();
     testNewInstance();
     testActions();

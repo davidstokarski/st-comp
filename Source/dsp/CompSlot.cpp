@@ -69,6 +69,7 @@ void CompSlot::setSettings (const SlotSettings& s) noexcept
 void CompSlot::setPlace (int samplesBefore, int samplesToWait) noexcept
 {
     keyDelay.setDelay (samplesBefore);
+    if (samplesToWait > 0 && ! std::exchange (waitRuns, true)) waitDelay.reset();
     wait = samplesToWait;
     placeDelays();
 }
@@ -104,17 +105,16 @@ void CompSlot::compress (float* const* d, const Block& b, float* const* taken) n
     {
         const int last = b.key->getNumChannels() - 1;
         for (int c = 0; c < numCh; ++c) source[c] = b.key->getReadPointer (juce::jmin (c, last));
-        if (keyDelay.getDelay() > 0)     // the compressors before this one have made the signal late
+        const bool isLate = keyDelay.getDelay() > 0;     // the compressors before this one have made the signal late
+        for (int c = 0; c < numCh; ++c)
         {
-            for (int c = 0; c < numCh; ++c)
-            {
-                float* k = keyBuf.getWritePointer (c);
-                std::memcpy (k, source[c], (size_t) n * sizeof (float));
-                keyDelay.processChannel (c, k, n);
-                source[c] = k;
-            }
-            keyDelay.advance (n);
+            if (! isLate) { keyDelay.feedChannel (c, source[c], n); continue; }
+            float* k = keyBuf.getWritePointer (c);
+            std::memcpy (k, source[c], (size_t) n * sizeof (float));
+            keyDelay.processChannel (c, k, n);
+            source[c] = k;
         }
+        keyDelay.advance (n);
     }
     if (b.tap != nullptr) b.tap->push (source, numCh, n);
     const bool scActive = scEq.isActive();
@@ -211,7 +211,7 @@ void CompSlot::compress (float* const* d, const Block& b, float* const* taken) n
             }
         }
     }
-    const float grMean = grSum / (float) (n * count);
+    const float grMean = meanGain = grSum / (float) (n * count);
     if (taken != nullptr)
     {
         for (int c = 0; c < numCh; ++c)
@@ -319,9 +319,11 @@ void CompSlot::process (float* const* x, const Block& b, float* const* sum, floa
             for (int i = 0; i < n; ++i) sum[c][i] += sh[i] * x[c][i];
         }
         waitDelay.advance (n);
+        waitRuns = true;
     }
     else
     {
+        waitRuns = false;
         if (shareMoves || sh[0] < 1.0f)
             for (int c = 0; c < numCh; ++c)
                 for (int i = 0; i < n; ++i) x[c][i] = r[c][i] + sh[i] * (x[c][i] - r[c][i]);

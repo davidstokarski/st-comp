@@ -7,7 +7,7 @@ namespace stcomp
 juce::String LearnedGain::toString() const
 {
     juce::StringArray a { juce::String (match.gainDb), juce::String (match.levelDb), juce::String (match.seconds) };
-    for (auto& l : levels) for (float v : { l.middle, l.variance, l.weight }) a.add (juce::String (v));
+    for (auto& l : levels) for (float v : { l.middle, l.variance, l.weight, l.reach, l.gained, l.gainedWeight }) a.add (juce::String (v));
     return a.joinIntoString (" ");
 }
 
@@ -15,42 +15,49 @@ LearnedGain LearnedGain::fromString (const juce::String& text)
 {
     const auto a = juce::StringArray::fromTokens (text, " ", {});
     LearnedGain g;
-    if (a.size() != 3 + 3 * kNumSlots) return g;
+    if (a.size() != size) return g;
     auto at = [&a] (int i, float lo, float hi) { const float v = a[i].getFloatValue(); return std::isfinite (v) ? juce::jlimit (lo, hi, v) : lo; };
     g.match = { at (0, st::dsp::LoudnessMatch::leastDb, st::dsp::LoudnessMatch::mostDb), at (1, -120.0f, 60.0f), at (2, 0.0f, (float) st::dsp::LoudnessMatch::memory) };
     for (int s = 0; s < kNumSlots; ++s)
-        g.levels[(size_t) s] = { at (3 + 3 * s, -120.0f, 60.0f), at (4 + 3 * s, 0.0f, 2500.0f), at (5 + 3 * s, 0.0f, 1.0e6f) };
+    {
+        const int i = 3 + 6 * s;
+        g.levels[(size_t) s] = { at (i, -120.0f, 60.0f), at (i + 1, 0.0f, 2500.0f), at (i + 2, 0.0f, 1.0e6f), at (i + 3, 0.0f, 1.2f), at (i + 4, 0.0f, 1.0e6f), at (i + 5, 0.0f, 1.0e6f) };
+    }
     return g;
 }
 
 LearnedGain Engine::getLearned() const noexcept
 {
-    auto at = [this] (int i) { return kept[(size_t) i].load (std::memory_order_relaxed); };
+    const auto& from = newlyGiven ? given : kept;
+    auto at = [&from] (int i) { return from[(size_t) i].load (std::memory_order_relaxed); };
     LearnedGain g;
     g.match = { at (0), at (1), at (2) };
-    for (int s = 0; s < kNumSlots; ++s) g.levels[(size_t) s] = { at (3 + 3 * s), at (4 + 3 * s), at (5 + 3 * s) };
+    for (int s = 0; s < kNumSlots; ++s)
+    {
+        const int i = 3 + 6 * s;
+        g.levels[(size_t) s] = { at (i), at (i + 1), at (i + 2), at (i + 3), at (i + 4), at (i + 5) };
+    }
     return g;
 }
 
 void Engine::setLearned (const LearnedGain& g) noexcept
 {
-    store (g);
+    store (given, g);
     newlyGiven = true;
     newStart = true;
 }
 
-void Engine::store (const LearnedGain& g) noexcept
+void Engine::store (Numbers& to, const LearnedGain& g) noexcept
 {
-    auto put = [this] (int i, float v) { kept[(size_t) i].store (v, std::memory_order_relaxed); };
+    auto put = [&to] (int i, float v) { to[(size_t) i].store (v, std::memory_order_relaxed); };
     put (0, g.match.gainDb);
     put (1, g.match.levelDb);
     put (2, g.match.seconds);
     for (int s = 0; s < kNumSlots; ++s)
     {
         const auto& l = g.levels[(size_t) s];
-        put (3 + 3 * s, l.middle);
-        put (4 + 3 * s, l.variance);
-        put (5 + 3 * s, l.weight);
+        int i = 3 + 6 * s;
+        for (float v : { l.middle, l.variance, l.weight, l.reach, l.gained, l.gainedWeight }) put (i++, v);
     }
 }
 
@@ -60,16 +67,20 @@ void Engine::keepLearned() noexcept
     LearnedGain g;
     g.match = match.getLearned();
     for (int s = 0; s < kNumSlots; ++s) g.levels[(size_t) s] = slots[(size_t) s].levels;
-    store (g);
+    store (kept, g);
     keptFor = settings;
 }
 
 void Engine::beginFromLearned() noexcept
 {
+    if (newlyGiven.exchange (false))
+    {
+        for (size_t i = 0; i < kept.size(); ++i) kept[i].store (given[i].load (std::memory_order_relaxed), std::memory_order_relaxed);
+        keptFor = settings;
+    }
     const auto g = getLearned();
     match.start (g.match);
     for (int s = 0; s < kNumSlots; ++s) slots[(size_t) s].levels = g.levels[(size_t) s];
-    if (newlyGiven.exchange (false)) keptFor = settings;
     follow (keptFor, settings);
     if (! settings.measured) return;
     makeupDb.store (match.getGainDb(), std::memory_order_relaxed);
@@ -263,61 +274,94 @@ bool Engine::tapsDetector() const noexcept
 /** What was measured with other settings, for these. */
 void Engine::follow (const EngineSettings& was, const EngineSettings& now) noexcept
 {
-    if (was == now || ! match.knowsAnything()) return;
+    if (was == now) return;
     float doubt = 0.0f;
-    const float change = expectedChange (was, now, doubt);
-    match.expect (change, doubt);
+    const float change = expectChange (was, now, doubt);
+    auto isHeard = [] (const SlotSettings& s) { return s.on && ! s.bypass; };
+    if (std::any_of (now.slots.begin(), now.slots.end(), isHeard)) match.expect (change, doubt);
+    else                                                           match.expect (match.getGainDb());      // nothing is done to the signal: no need to guess
 }
 
 //==============================================================================
-/** How much louder or quieter the wet signal is going to be (dB, without the output gains). Each compressor's curve over the levels
-    its detector has heard, which move by what changes in front of it. */
-float Engine::expectedChange (const EngineSettings& was, const EngineSettings& now, float& doubt) const noexcept
+/** What can't be worked out of a change in one compressor: 0..1, in proportion to how far a control moves. */
+static float unforeseen (const SlotSettings& a, const SlotSettings& b) noexcept
 {
-    const st::dsp::LevelSpread* known = nullptr;
-    int knownSlot = 0;
-    for (int i = 0; i < kNumSlots && known == nullptr; ++i)
-        if (slots[(size_t) i].levels.weight > 0.0f && ! was.slots[(size_t) i].externalSidechain) { known = &slots[(size_t) i].levels; knownSlot = i; }
+    if (a.comp.style != b.comp.style || a.externalSidechain != b.externalSidechain) return 0.5f;
+    auto octaves = [] (float x, float y) { return std::abs (std::log2 (juce::jmax (0.01f, y) / juce::jmax (0.01f, x))); };
+    const auto& p = a.sidechain;
+    const auto& q = b.sidechain;
+    const float far = octaves (a.comp.attackMs, b.comp.attackMs) + octaves (a.comp.releaseMs, b.comp.releaseMs)
+                      + (std::abs (a.comp.holdMs - b.comp.holdMs) + std::abs (a.lookaheadMs - b.lookaheadMs)) / 10.0f
+                      + (a.comp.autoRelease != b.comp.autoRelease ? 1.0f : 0.0f) + 2.0f * std::abs (a.comp.stereoLink - b.comp.stereoLink)
+                      + octaves (p.lowCutHz, q.lowCutHz) + octaves (p.highCutHz, q.highCutHz) + octaves (p.bellHz, q.bellHz)
+                      + octaves (p.bellQ, q.bellQ) + std::abs (p.bellGainDb - q.bellGainDb) / 6.0f;
+    return 0.15f * juce::jmin (1.0f, far);
+}
 
-    // gains of one compressor, its input `shift` dB above the levels
-    auto gainOf = [] (const SlotSettings& s, const st::dsp::LevelSpread& levels, float shift)
+/** How much louder or quieter the wet signal is going to be (dB, without the output gains). Each compressor's curve over the levels
+    its detector has heard, as far as it has followed that curve until now. The levels move by what changes in front of it, and stay
+    moved: the next change goes on from there, also when nothing has played in between. */
+float Engine::expectChange (const EngineSettings& was, const EngineSettings& now, float& doubt) noexcept
+{
+    std::array<st::dsp::LevelSpread, kNumSlots> heard;
+    for (size_t i = 0; i < kNumSlots; ++i) heard[i] = slots[i].levels;
+    int known = -1;
+    for (int i = kNumSlots; --i >= 0;)
+        if (heard[(size_t) i].weight > 0.0f && ! was.slots[(size_t) i].externalSidechain) known = i;
+
+    auto guess = [] (const SlotSettings& s)
+    {
+        const auto& spec = getStyleInfo (s.comp.style).stages[0];
+        return st::dsp::LevelSpread::reachFor (spec.fixedAttackMs >= 0.0f ? spec.fixedAttackMs : juce::jmax (spec.minAttackMs, s.comp.attackMs));
+    };
+    // what the gain alone does; its detector `shift` dB above the levels
+    auto curveOf = [] (const SlotSettings& s, const st::dsp::LevelSpread& levels, float shift)
+    {
+        return levels.through ([&] (float db) { return Compressor::staticGainDb (db + shift, s.comp); });
+    };
+    // and with Drive and Mix
+    auto gainOf = [] (const SlotSettings& s, const st::dsp::LevelSpread& levels, float shift, float reach)
     {
         if (! s.on || s.bypass) return 0.0f;
         return levels.through ([&] (float db)
         {
-            const float in = db + shift, gr = Compressor::staticGainDb (s.externalSidechain ? db : in, s.comp);
+            const float det = db + shift, gr = reach * Compressor::staticGainDb (det, s.comp);
             // (a detector hears peaks: the signal itself is about 6 dB lower)
-            const float wet = st::dsp::dbToGain (gr + CharacterStage::expectedGainDb (s.character, s.drive, in + gr - 6.0f));
+            const float wet = st::dsp::dbToGain (gr + CharacterStage::expectedGainDb (s.character, s.drive, det - s.sidechain.gainDb + gr - 6.0f));
             return st::dsp::gainToDb (1.0f + s.mix * (wet - 1.0f));
         });
     };
 
-    std::array<float, kNumSlots> gainWas {}, gainNow {}, fedWas {}, fedNow {};
+    std::array<float, kNumSlots> gainWas {}, gainNow {}, fedWas {};
     float upWas = 0.0f, upNow = 0.0f;
     for (size_t i = 0; i < kNumSlots; ++i)
     {
         const auto& a = was.slots[i];
         const auto& b = now.slots[i];
         fedWas[i] = upWas;
-        const bool own = slots[i].levels.weight > 0.0f;
-        if (! own && known == nullptr) continue;
-        const auto& levels = own ? slots[i].levels : *known;
-        const float ownShift = own ? 0.0f : upWas - fedWas[(size_t) knownSlot];
-        gainWas[i] = gainOf (a, levels, ownShift);
-        fedNow[i] = upNow;
-        gainNow[i] = gainOf (b, levels, ownShift + upNow - upWas + now.inputDb - was.inputDb);
+        const bool own = heard[i].weight > 0.0f;
+        if (! own && known < 0) continue;
+        auto& levels = own ? heard[i] : heard[(size_t) known];
+        const float from = own ? 0.0f : upWas - fedWas[(size_t) known] + a.sidechain.gainDb - was.slots[(size_t) known].sidechain.gainDb;
+        const float shift = (b.externalSidechain ? 0.0f : upNow - upWas + now.inputDb - was.inputDb) + b.sidechain.gainDb - a.sidechain.gainDb;
+        if (! a.on && ! b.on)
+        {
+            if (own) slots[i].levels.middle += shift;
+            continue;
+        }
+        const float guessed = guess (a), reach = own ? levels.reachAt (curveOf (a, levels, 0.0f), guessed) : guessed,
+                    then = juce::jlimit (0.05f, 1.2f, reach * guess (b) / guessed);
+        gainWas[i] = gainOf (a, levels, from, reach);
+        gainNow[i] = gainOf (b, levels, from + shift, then);
         if (! was.parallel && a.on && ! a.bypass) upWas += gainWas[i] + a.outputDb;
         if (! now.parallel && b.on && ! b.bypass) upNow += gainNow[i] + b.outputDb;
-
-        // what can't be foreseen
-        if (a.on != b.on || ! b.on) continue;
-        if (a.comp.style != b.comp.style || a.externalSidechain != b.externalSidechain) doubt = juce::jmax (doubt, 0.5f);
-        auto timing = b.comp;
-        timing.thresholdDb = a.comp.thresholdDb;
-        timing.ratio = a.comp.ratio;
-        timing.kneeDb = a.comp.kneeDb;
-        timing.rangeDb = a.comp.rangeDb;
-        if (! (timing == a.comp) || ! (a.sidechain == b.sidechain) || ! juce::exactlyEqual (a.lookaheadMs, b.lookaheadMs)) doubt = juce::jmax (doubt, 0.15f);
+        const float unsure = a.on && b.on ? unforeseen (a, b) : 0.0f;
+        doubt = juce::jmax (doubt, unsure);
+        if (own)
+        {
+            const float will = then * curveOf (b, levels, shift);
+            slots[i].levels.move (shift, then, will, std::exp (-0.7f * std::abs (will - st::dsp::powerToDb (levels.gained))) * (1.0f - unsure));
+        }
     }
     if (was.channelMode != now.channelMode) doubt = juce::jmax (doubt, 0.5f);
 
@@ -638,7 +682,7 @@ void Engine::processRack (float* const* d, CompSlot::Block block, float inGainNo
             if (slot.active)
             {
                 const float det = slot.getCompressor().getDetectorDb();
-                slot.levels.add (det, slot.getSettings().externalSidechain ? (float) match.getLastPower() : det > LoudnessMatch::gateDb ? dbToGain (2.0f * det) : 0.0f, keep);
+                slot.levels.add (det, slot.getSettings().externalSidechain ? (float) match.getLastPower() : det > LoudnessMatch::gateDb ? dbToGain (2.0f * det) : 0.0f, keep, slot.getMeanGainDb());
             }
         if (moved)
         {

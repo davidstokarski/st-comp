@@ -313,7 +313,9 @@ void StCompProcessor::copySlot (int from, int to)
     asOneStep (slotName (from) + " to " + slotName (to), [&]
     {
         for (auto& base : getSlotIds()) set (slotId (to, base), base == ids::scListen ? 0.0f : param (slotId (from, base)).getValue());
-        if (to > 0) set (slotOnId (to), 1.0f);
+        if (isSlotOn (to)) return;
+        set (slotBypassId (to), 0.0f);           // (it may have been taken out while it was bypassed)
+        set (slotOnId (to), 1.0f);
     });
 }
 
