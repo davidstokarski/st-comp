@@ -301,6 +301,13 @@ void expectValues (StCompProcessor& p, const Released& rel, const juce::String& 
     }
 }
 
+/** The values of a preset, over a session that was bypassed: Bypass stays as it was, which is the one thing that isn't as released. */
+void expectPreset (StCompProcessor& p, const Released& rel, const juce::String& state, const juce::String& what)
+{
+    expectValues (p, rel, state, what, kReloadTolerance, { stcomp::ids::bypass });
+    check (p.param (stcomp::ids::bypass).getValue() > 0.5f, what + ": Bypass stays on");
+}
+
 /** What has come since is at its default: one compressor, its Auto Gain as it was. */
 void expectNothingNew (StCompProcessor& p, const Released& rel, const juce::String& what)
 {
@@ -548,8 +555,9 @@ void testPresets (const Released& rel)
             StCompProcessor q;
             load (q, session (v, "ui_24_2"));   // what was there before must not shine through
             st::pumpMessages (0.01);
+            q.param (stcomp::ids::bypass).setValueNotifyingHost (1.0f);
             check (q.presets.loadPresetFile (temp.getFile()), what + " loads");
-            expectValues (q, rel, state, what + " has the old values");
+            expectPreset (q, rel, state, what + " has the old values");
             expectNothingNew (q, rel, what);
             expectUi (q.uiState, Saved (session (v, "ui_24_2")), what + " leaves the window alone");
             check (q.presets.getCurrentName() == name, what + " name");
@@ -564,6 +572,7 @@ void testPresets (const Released& rel)
     {
         load (p, session ("0.1.1", "dense"));
         st::pumpMessages (0.005);
+        p.param (stcomp::ids::bypass).setValueNotifyingHost (1.0f);
         const auto& list = p.presets.getPresets();
         const bool there = index < (int) list.size() && list[(size_t) index].isFactory && list[(size_t) index].name == preset.name;
         check (there, "factory preset " + juce::String (index) + " is " + preset.name);
@@ -574,7 +583,8 @@ void testPresets (const Released& rel)
             auto* q = p.apvts.getParameter (r.id);
             const auto it = preset.values.find (r.id);
             if (q == nullptr) t.add (false, r.id + " is gone");
-            // the one thing that isn't as released: Init begins with the channels linked by half, as a new instance does
+            // what isn't as released: Bypass stays as it is, and Init begins with the channels linked by half, as a new instance does
+            else if (r.id == stcomp::ids::bypass) t.add (q->getValue() > 0.5f, "Bypass doesn't stay on");
             else if (preset.name == "Init" && r.id == "stereo_link") t.isNear (q->convertFrom0to1 (q->getValue()), 50.0, 1.0e-4, r.id);
             else if (it == preset.values.end()) t.isNear (q->getValue(), r.def, kReloadTolerance, r.id);
             else t.isNear (q->convertFrom0to1 (q->getValue()), it->second, plainTolerance (it->second, *q), r.id);
@@ -606,8 +616,9 @@ void testPresetFolder (const Released& rel)
         const bool found = juce::isPositiveAndBelow (i, (int) p.presets.getPresets().size()) && p.presets.getPresets()[(size_t) i].name == "My Comp";
         check (found, "a session finds its user preset in the old versions' folder");
         load (p, session ("0.1.0", "dense"));
+        p.param (stcomp::ids::bypass).setValueNotifyingHost (1.0f);
         check (found && p.presets.loadPreset (i), "it loads from the list");
-        expectValues (p, rel, "ui_60_16", "user preset from the old versions' folder");
+        expectPreset (p, rel, "ui_60_16", "user preset from the old versions' folder");
     }
     presetRoot.deleteRecursively();   // the one made above, in the spare home
    #else

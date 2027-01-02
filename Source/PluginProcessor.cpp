@@ -62,8 +62,8 @@ StCompProcessor::StCompProcessor()
     std::vector<float> fresh;
     for (auto* p : getParameters()) fresh.push_back (p->getValue());
     presets.slotRestored (fresh);
-    // listening to what the compressors take away is no part of the sound: presets and A/B leave it alone
-    presets.keepParameters = ab.keepParameters = { ids::delta };
+    // what is only for listening and comparing: presets and A/B leave it alone (a compressor's own bypass belongs to the rack)
+    presets.keepParameters = ab.keepParameters = { ids::delta, ids::bypass };
 
     for (auto& id : latencyIds()) apvts.addParameterListener (id, this);
 }
