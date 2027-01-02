@@ -914,6 +914,7 @@ struct SnapshotApp : juce::JUCEApplicationBase
                                 [] (juce::Component& ed) { if (auto* e = dynamic_cast<StCompEditor*> (&ed)) e->openSidechain(); }, 90 });
         snap->jobs.push_back ({ [preset] { preset ("Tube Bus Warmth"); }, "07_varimu_small", 0.75f, {} });
         snap->jobs.push_back ({ [preset] { preset ("Room Smash"); }, "08_fetall", 1.0f, {} });
+        snap->jobs.push_back ({ [preset] { preset ("Channel Punch"); }, "10_channelvca_small", 0.75f, {} });
 
         // the multiview: a few tracks with ST Comp (and ST EQ / ST Sat where installed)
         snap->jobs.push_back ({ [this, &p, preset]
