@@ -738,7 +738,8 @@ int runWindowTests (int& numChecks)
     int failures = 0, compared = 0, most = 0;
     auto check = [&] (bool ok, const juce::String& what) { ++numChecks; if (! ok) { ++failures; std::cout << "FAIL: " << what << "\n"; } };
 
-    StCompProcessor p;
+    auto pOwner = std::make_unique<StCompProcessor>();
+    auto& p = *pOwner;
     constexpr double rate = 48000.0;
     constexpr int block = 400;                      // a frame of the display
     p.setRateAndBufferSizeDetails (rate, block);

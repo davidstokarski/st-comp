@@ -17,6 +17,8 @@ using namespace stcomp;
 
 namespace
 {
+// Instances and engines (380 KB each) live on the heap in these tests: several of them on the stack are too much for the
+// 1 MB a Windows program has.
 int failures = 0;
 void check (bool ok, const juce::String& what)
 {
@@ -314,7 +316,8 @@ static void testEngine()
         for (float la : { 0.0f, 5.0f })
             for (int mode = 0; mode < 2; ++mode)
             {
-                Engine e;
+                auto eOwner = std::make_unique<Engine>();
+                auto& e = *eOwner;
                 e.setQuality (q);
                 e.prepare (sr, 64, 2);
                 EngineSettings s;
@@ -341,7 +344,8 @@ static void testEngine()
     // ---- lookahead: a sudden peak is caught before it arrives
     auto stepPeak = [&] (float lookaheadMs)
     {
-        Engine e;
+        auto eOwner = std::make_unique<Engine>();
+        auto& e = *eOwner;
         e.prepare (sr, 64, 2);
         EngineSettings s;
         s.slots[0].comp = baseSettings (stcomp::Style::clean);
@@ -364,7 +368,8 @@ static void testEngine()
     // ---- channel modes: only the chosen channels are detected and processed
     auto modeOut = [&] (ChannelMode m, std::function<std::array<float, 2> (int)> in)
     {
-        Engine e;
+        auto eOwner = std::make_unique<Engine>();
+        auto& e = *eOwner;
         e.prepare (sr, 64, 2);
         EngineSettings s;
         s.slots[0].comp = baseSettings (stcomp::Style::clean);
@@ -405,7 +410,8 @@ static void testEngine()
 
         auto bassGr = [&] (float lowCut)
         {
-            Engine e;
+            auto eOwner = std::make_unique<Engine>();
+            auto& e = *eOwner;
             e.prepare (sr, 64, 2);
             EngineSettings es;
             es.slots[0].comp = baseSettings (stcomp::Style::clean);
@@ -422,7 +428,8 @@ static void testEngine()
 
     // ---- listen: the output is what the detector hears
     {
-        Engine e;
+        auto eOwner = std::make_unique<Engine>();
+        auto& e = *eOwner;
         e.prepare (sr, 64, 2);
         EngineSettings es;
         es.slots[0].listen = true;
@@ -437,7 +444,8 @@ static void testEngine()
 
     // ---- external side chain ducks a quiet signal
     {
-        Engine e;
+        auto eOwner = std::make_unique<Engine>();
+        auto& e = *eOwner;
         e.prepare (sr, 64, 2);
         EngineSettings es;
         es.slots[0].comp = baseSettings (stcomp::Style::pump);
@@ -454,7 +462,8 @@ static void testEngine()
     {
         auto run = [&] (float level)
         {
-            Engine e;
+            auto eOwner = std::make_unique<Engine>();
+            auto& e = *eOwner;
             e.prepare (sr, 64, 2);
             EngineSettings es;
             es.slots[0].comp = baseSettings (stcomp::Style::upward);
@@ -477,7 +486,8 @@ static void testEngine()
 static void testProcessor()
 {
     std::cout << "Processor: stress, latency, state, presets, side chain\n";
-    StCompProcessor p;
+    auto pOwner = std::make_unique<StCompProcessor>();
+    auto& p = *pOwner;
     {
         // also in the texts that only this plug-in reads
         auto typed = [&] (const juce::String& id, const char* text) { auto& prm = p.param (id); return prm.convertFrom0to1 (prm.getValueForText (text)); };
@@ -528,7 +538,8 @@ static void testProcessor()
 
     // mono layout
     {
-        StCompProcessor m;
+        auto mOwner = std::make_unique<StCompProcessor>();
+        auto& m = *mOwner;
         juce::AudioProcessor::BusesLayout layout;
         layout.inputBuses.add (juce::AudioChannelSet::mono());
         layout.inputBuses.add (juce::AudioChannelSet::disabled());
@@ -558,7 +569,8 @@ static void testProcessor()
     setParam (p, ids::scBellGain, 9.0f);
     juce::MemoryBlock state;
     p.getStateInformation (state);
-    StCompProcessor p2;
+    auto p2Owner = std::make_unique<StCompProcessor>();
+    auto& p2 = *p2Owner;
     p2.setStateInformation (state.getData(), (int) state.getSize());
     check (std::abs (p2.apvts.getRawParameterValue (ids::ratio)->load() - 7.5f) < 0.05f, "state: ratio");
     check (p2.getStyle() == (int) stcomp::Style::variMu, "state: style");
@@ -575,7 +587,8 @@ static void testProcessor()
 
     // external side chain through the processor's buses
     {
-        StCompProcessor sc;
+        auto scOwner = std::make_unique<StCompProcessor>();
+        auto& sc = *scOwner;
         juce::AudioProcessor::BusesLayout layout;
         layout.inputBuses.add (juce::AudioChannelSet::stereo());
         layout.inputBuses.add (juce::AudioChannelSet::stereo());
@@ -1092,7 +1105,8 @@ int main (int argc, char** argv)
     {
         // processor time while it plays, as a DAW's meter shows it (options: st_load.h)
         juce::ScopedJuceInitialiser_GUI gui;
-        StCompProcessor p;
+        auto pOwner = std::make_unique<StCompProcessor>();
+        auto& p = *pOwner;
         return st::runLoadTool (p, args, { { "sidechain", [&p] { p.uiState.setProperty ("sidechainOpen", true, nullptr); } },
                                             { "rack", [&p] { while (p.addSlot() >= 0) {} } } });
     }
@@ -1114,7 +1128,8 @@ int main (int argc, char** argv)
     if (args.contains ("--pictures"))
     {
         juce::ScopedJuceInitialiser_GUI gui;
-        StCompProcessor p;   // (sets the theme)
+        auto pOwner = std::make_unique<StCompProcessor>();
+        auto& p = *pOwner;   // (sets the theme)
         int checks = 0;
         const int failed = runPictureTests (checks) + runWindowTests (checks);
         std::cout << checks << " checks, " << failed << " failures\n";

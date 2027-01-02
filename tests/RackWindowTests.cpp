@@ -10,6 +10,7 @@ int runRackWindowTests (int& numChecks);
 
 namespace
 {
+// Instances live on the heap in these tests: several of them (380 KB each) on the stack are too much for the 1 MB a Windows program has.
 int checks = 0, failures = 0;
 void check (bool ok, const juce::String& what)
 {
@@ -54,7 +55,8 @@ struct Window
     void set (const juce::String& id, float v) { auto& q = p.param (id); q.setValueNotifyingHost (q.convertTo0to1 (v)); }
     void settle() { st::pumpMessages (0.06); }
 
-    StCompProcessor p;
+    std::unique_ptr<StCompProcessor> pOwner = std::make_unique<StCompProcessor>();
+    StCompProcessor& p = *pOwner;
     std::unique_ptr<juce::AudioProcessorEditor> ed;
     StCompEditor* e = nullptr;
 };

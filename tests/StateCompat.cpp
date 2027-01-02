@@ -53,6 +53,7 @@ bool uncoloured (const juce::String& render)
 
 const char* const versions[] = { "0.1.0", "0.1.1" };
 
+// Instances live on the heap here: several of them (380 KB each) on the stack are too much for the 1 MB a Windows program has.
 int checks = 0, failures = 0, comparisons = 0;
 void check (bool ok, const juce::String& what)
 {
@@ -369,7 +370,8 @@ void testParameters (const Released& rel)
            "plug-in identity ('Stcm' 'StAu', an effect): hosts find the plug-in of an old session by it");
     check (juce::String (JucePlugin_Name) == "ST Comp" && juce::String (JucePlugin_Manufacturer) == "Stokarski Studios", "plug-in and company name (also the preset folder)");
 
-    StCompProcessor p;
+    auto pOwner = std::make_unique<StCompProcessor>();
+    auto& p = *pOwner;
     check (p.getBusCount (true) == 2 && p.getBusCount (false) == 1 && p.getBus (true, 1)->getName() == "Sidechain" && ! p.getBus (true, 1)->isEnabledByDefault(),
            "a main input and output and a side chain that is off by default");
     const auto& params = p.getParameters();
@@ -417,7 +419,8 @@ void testParameters (const Released& rel)
 void testRanges (const Released& rel)
 {
     std::cout << "  ranges\n";
-    StCompProcessor p;
+    auto pOwner = std::make_unique<StCompProcessor>();
+    auto& p = *pOwner;
     for (auto* v : versions)
     {
         Tally t (juce::String ("plain values across the range as in ") + v);
@@ -457,7 +460,8 @@ void testStates (const Released& rel)
             const Saved old (blob);
             check (old.version == v && old.plain.size() == rel.params.size(), name + " is a session of that version");
 
-            StCompProcessor p;
+            auto pOwner = std::make_unique<StCompProcessor>();
+            auto& p = *pOwner;
             prepare (p);
             load (p, blob);
             expectValues (p, rel, s, name + " loads with the old values", kValueTolerance);
@@ -476,7 +480,8 @@ void testStates (const Released& rel)
             // save -> load -> save
             const auto again = save (p);
             const Saved a (again);
-            StCompProcessor q;
+            auto qOwner = std::make_unique<StCompProcessor>();
+            auto& q = *qOwner;
             load (q, again);   // before prepareToPlay this time
             prepare (q);
             st::pumpMessages (0.01);
@@ -488,7 +493,8 @@ void testStates (const Released& rel)
             check (a.presetName == old.presetName && a.presetIndex == old.presetIndex, name + " keeps its preset");
 
             // what the AU saved
-            StCompProcessor au;
+            auto auOwner = std::make_unique<StCompProcessor>();
+            auto& au = *auOwner;
             const auto& auBlob = saved (v, s + ".au");
             load (au, auBlob);
             check (Saved (auBlob).version == v, name + " (AU) is a session of that version");
@@ -500,7 +506,8 @@ void testStates (const Released& rel)
 
     // one instance, one session after another: nothing of the previous one stays
     {
-        StCompProcessor p;
+        auto pOwner = std::make_unique<StCompProcessor>();
+        auto& p = *pOwner;
         prepare (p);
         for (auto* s : { "dense", "default", "sweep100", "external", "dense_audible", "default", "style06", "preset_b" })
         {
@@ -538,7 +545,8 @@ void testPresets (const Released& rel)
     std::cout << "  presets\n";
     for (auto* v : versions)
     {
-        StCompProcessor p;
+        auto pOwner = std::make_unique<StCompProcessor>();
+        auto& p = *pOwner;
         load (p, session (v, "preset_b"));
         st::pumpMessages (0.02);
         check (p.presets.getCurrentName() == "Vocal Opto Smooth", juce::String (v) + " session keeps its preset name");
@@ -552,7 +560,8 @@ void testPresets (const Released& rel)
             juce::TemporaryFile temp (".stpreset");
             const auto& preset = saved (v, juce::String (file) + ".stpreset");
             temp.getFile().replaceWithData (preset.getData(), preset.getSize());
-            StCompProcessor q;
+            auto qOwner = std::make_unique<StCompProcessor>();
+            auto& q = *qOwner;
             load (q, session (v, "ui_24_2"));   // what was there before must not shine through
             st::pumpMessages (0.01);
             q.param (stcomp::ids::bypass).setValueNotifyingHost (1.0f);
@@ -566,7 +575,8 @@ void testPresets (const Released& rel)
     }
 
     // factory presets: same place, same name, same values
-    StCompProcessor p;
+    auto pOwner = std::make_unique<StCompProcessor>();
+    auto& p = *pOwner;
     check (p.presets.getPresets().size() >= rel.presets.size() + 1, "no factory preset is missing");
     for (auto& [index, preset] : rel.presets)
     {
@@ -609,7 +619,8 @@ void testPresetFolder (const Released& rel)
     folder.createDirectory();
     folder.getChildFile ("My Comp.stpreset").replaceWithData (preset.getData(), preset.getSize());
     {
-        StCompProcessor p;
+        auto pOwner = std::make_unique<StCompProcessor>();
+        auto& p = *pOwner;
         load (p, session ("0.1.0", "ui_60_16"));   // refers to that preset
         st::pumpMessages (0.02);
         const int i = p.presets.getCurrentIndex();
@@ -642,7 +653,8 @@ void testOddStates (const Released& rel)
     };
     auto expectIntact = [&] (const juce::String& what, const std::function<void (juce::XmlElement&)>& edit)
     {
-        StCompProcessor p;
+        auto pOwner = std::make_unique<StCompProcessor>();
+        auto& p = *pOwner;
         load (p, edited (edit));
         st::pumpMessages (0.01);
         openEditor (p, what);
@@ -673,7 +685,8 @@ void testOddStates (const Released& rel)
                 x.getChildByName ("UI")->setAttribute ("displayRange", range);
                 x.getChildByName ("UI")->setAttribute ("displaySeconds", seconds);
             });
-            StCompProcessor p;
+            auto pOwner = std::make_unique<StCompProcessor>();
+            auto& p = *pOwner;
             load (p, blob);
             openEditor (p, what);
             expectUi (p.uiState, Saved (blob), what);
@@ -682,7 +695,8 @@ void testOddStates (const Released& rel)
     // a parameter the state doesn't have is at its default
     {
         const juce::StringArray missing { "threshold", "style", "sc_low_cut", "oversampling" };
-        StCompProcessor p;
+        auto pOwner = std::make_unique<StCompProcessor>();
+        auto& p = *pOwner;
         load (p, edited ([&] (juce::XmlElement& x)
         {
             auto* s = x.getChildByName ("STATE");
@@ -695,7 +709,8 @@ void testOddStates (const Released& rel)
 
     // garbage changes nothing
     {
-        StCompProcessor p;
+        auto pOwner = std::make_unique<StCompProcessor>();
+        auto& p = *pOwner;
         load (p, source);
         juce::MemoryBlock half (source.getData(), source.getSize() / 2), zeros (256, true);
         load (p, half);
@@ -710,7 +725,8 @@ void testOddStates (const Released& rel)
 /** Loads a session into a running, new instance, starts playback again and plays the reference signal. */
 compat::Rendered render (const compat::RenderSpec& spec, const juce::MemoryBlock& state, bool editorOpen, int& latency)
 {
-    StCompProcessor p;
+    auto pOwner = std::make_unique<StCompProcessor>();
+    auto& p = *pOwner;
     juce::AudioBuffer<float> buf (spec.channels + spec.sidechain, spec.block);
     juce::MidiBuffer midi;
     auto silence = [&] (int blocks) { for (int i = 0; i < blocks; ++i) { buf.clear(); p.processBlock (buf, midi); } };
@@ -937,7 +953,8 @@ void testOldBinaries (const Released& rel)
 
         // the same sessions one after another into one old and one new instance: the same file comes out, to the last digit
         {
-            StCompProcessor p;
+            auto pOwner = std::make_unique<StCompProcessor>();
+            auto& p = *pOwner;
             Tally t (juce::String (v) + " and this build save the same numbers");
             auto both = [&] (const juce::String& step, const juce::MemoryBlock& toOld, const juce::MemoryBlock& toNew)
             {
@@ -967,7 +984,8 @@ void testOldBinaries (const Released& rel)
         for (auto& s : rel.states)
         {
             const auto what = juce::String (v) + " with the new " + s + " session";
-            StCompProcessor p;
+            auto pOwner = std::make_unique<StCompProcessor>();
+            auto& p = *pOwner;
             load (p, session ("0.1.1", s));
             st::pumpMessages (0.005);
             openEditor (p, what);   // adds this build's own editor state
@@ -997,7 +1015,8 @@ void testOldBinaries (const Released& rel)
         int silent = 0;
         for (int i = 0; i < 40; ++i)
         {
-            StCompProcessor p;
+            auto pOwner = std::make_unique<StCompProcessor>();
+            auto& p = *pOwner;
             for (auto& r : rel.params) p.param (r.id).setValueNotifyingHost (random.nextFloat());
             p.param ("auto_gain_mode").setValueNotifyingHost (0.0f);       // (a new instance measures; the released one can't)
             p.param ("style").setValueNotifyingHost ((float) (i % 13) / 12.0f);

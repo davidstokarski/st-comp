@@ -96,7 +96,8 @@ struct Result { int latency = 0; std::vector<juce::uint32> hashes; double levelD
 
 Result play (const Spec& spec)
 {
-    StCompProcessor p;
+    auto pOwner = std::make_unique<StCompProcessor>();
+    auto& p = *pOwner;
     juce::AudioProcessor::BusesLayout layout;
     layout.inputBuses.add (juce::AudioChannelSet::canonicalChannelSet (spec.channels));
     layout.inputBuses.add (spec.sidechain > 0 ? juce::AudioChannelSet::canonicalChannelSet (spec.sidechain) : juce::AudioChannelSet::disabled());
@@ -171,7 +172,8 @@ int runSoundTests (int& numChecks);
 
 void recordSound()
 {
-    StCompProcessor p;
+    auto pOwner = std::make_unique<StCompProcessor>();
+    auto& p = *pOwner;
     for (int i = 0; i < kSettings + kPresets; ++i)
     {
         const auto s = specFor (p, i);
@@ -198,7 +200,8 @@ int runSoundTests (int& numChecks)
     auto check = [&] (bool ok, const juce::String& what) { ++numChecks; if (! ok) { ++failures; std::cout << "FAIL: " << what << "\n"; } };
     check (lines.size() == kSettings + kPresets, "the table of 0.3.9 has all " + juce::String (kSettings + kPresets) + " renders");
 
-    StCompProcessor p;
+    auto pOwner = std::make_unique<StCompProcessor>();
+    auto& p = *pOwner;
     for (int i = 0; i < lines.size(); ++i)
     {
         const auto was = juce::StringArray::fromTokens (lines[i], ",", {});

@@ -15,6 +15,8 @@ void printRackLoad();
 
 namespace
 {
+// Instances and engines (380 KB each) live on the heap in these tests: several of them on the stack are too much for the
+// 1 MB a Windows program has.
 int checks = 0, failures = 0;
 void check (bool ok, const juce::String& what)
 {
@@ -107,7 +109,8 @@ EngineSettings rack (int count, bool parallel, float lookahead = 0.0f)
 
 struct Ready
 {
-    Engine e;
+    std::unique_ptr<Engine> eOwner = std::make_unique<Engine>();
+    Engine& e = *eOwner;
     Ready (const EngineSettings& s, int quality = 0)
     {
         e.setQuality (quality);
@@ -261,7 +264,8 @@ void testWhatItHears()
         auto m = rack (4, parallel, 2.0f);
         m.channelMode = (int) ChannelMode::side;
         for (auto& slot : m.slots) slot.mix = 0.0f;
-        Engine e;
+        auto eOwner = std::make_unique<Engine>();
+        auto& e = *eOwner;
         e.prepare (48000.0, 64, 1);
         e.setSettings (m);
         e.reset();
@@ -391,7 +395,8 @@ AutoGainResult autoGainOn (const Stereo& in, EngineSettings s, double fs, bool m
 {
     s.autoGain = true;
     s.measured = measured;
-    Engine e;
+    auto eOwner = std::make_unique<Engine>();
+    auto& e = *eOwner;
     e.prepare (fs, 64, 2);
     e.setSettings (s);
     if (from != nullptr) e.setLearned (*from);
@@ -643,7 +648,8 @@ void testBadInput()
     const auto music = signals::all()[6].make (48000.0, 6.0);
     for (float bad : { std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), 1.0e30f, 1.0e12f, 100.0f })
     {
-        StCompProcessor p;
+        auto pOwner = std::make_unique<StCompProcessor>();
+        auto& p = *pOwner;
         p.setPlayConfigDetails (2, 2, 48000.0, 512);
         p.prepareToPlay (48000.0, 512);
         p.addSlot();
@@ -758,7 +764,8 @@ Stereo play (StCompProcessor& p, const Stereo& in, int block)
 void testNewInstance()
 {
     std::cout << "  a new instance, Init, and sessions\n";
-    StCompProcessor p;
+    auto pOwner = std::make_unique<StCompProcessor>();
+    auto& p = *pOwner;
     p.setPlayConfigDetails (2, 2, 48000.0, 512);
     auto isInit = [&] (const juce::String& what)
     {
@@ -787,7 +794,8 @@ void testNewInstance()
     setPlain (p, ids::autoGainMode, 0.0f);
     juce::MemoryBlock session;
     p.getStateInformation (session);
-    StCompProcessor q;
+    auto qOwner = std::make_unique<StCompProcessor>();
+    auto& q = *qOwner;
     q.setStateInformation (session.getData(), (int) session.getSize());
     check (plain (q, ids::autoGainMode) < 0.5f, "a session keeps its Auto Gain mode");
 
@@ -807,7 +815,8 @@ void testNewInstance()
     p.getStateInformation (session);
     auto render = [&]
     {
-        StCompProcessor r;
+        auto rOwner = std::make_unique<StCompProcessor>();
+        auto& r = *rOwner;
         r.setPlayConfigDetails (2, 2, 48000.0, 512);
         r.setNonRealtime (true);
         r.setStateInformation (session.getData(), (int) session.getSize());
@@ -837,7 +846,8 @@ void testNewInstance()
 void testActions()
 {
     std::cout << "  adding, removing, copying, swapping\n";
-    StCompProcessor p;
+    auto pOwner = std::make_unique<StCompProcessor>();
+    auto& p = *pOwner;
     p.setPlayConfigDetails (2, 2, 48000.0, 512);
     p.prepareToPlay (48000.0, 512);
     auto step = [&] (const juce::String& what, const std::function<void()>& change, const std::function<bool()>& done)
@@ -905,7 +915,8 @@ void testActions()
     setPlain (p, ids::delta, 1.0f);
     juce::MemoryBlock session;
     p.getStateInformation (session);
-    StCompProcessor q;
+    auto qOwner = std::make_unique<StCompProcessor>();
+    auto& q = *qOwner;
     q.setStateInformation (session.getData(), (int) session.getSize());
     check (valuesOf (q) == valuesOf (p), "a session with a rack comes back whole");
 
@@ -919,7 +930,8 @@ void testStress()
 {
     std::cout << "  anything at once\n";
     juce::Random r (77);
-    StCompProcessor p;
+    auto pOwner = std::make_unique<StCompProcessor>();
+    auto& p = *pOwner;
     p.setPlayConfigDetails (2, 2, 48000.0, 512);
     bool finite = true, latency = true;
     float peak = 0.0f;
