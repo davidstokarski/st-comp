@@ -777,13 +777,14 @@ int runWindowTests (int& numChecks)
         const juce::Image::BitmapData a (kept, juce::Image::BitmapData::readOnly), b (anew, juce::Image::BitmapData::readOnly);
         const float px = window->scale * (float) e.getWidth() / (float) StCompEditor::designWidth;
         const juce::Rectangle<int> panels (0, (int) (490.0f * px), a.width, (int) (170.0f * px));
+        const auto small = p.getNumSlotsOn() > 1 ? juce::Rectangle<int> (0, (int) (405.0f * px), (int) (490.0f * px), (int) (90.0f * px)) : juce::Rectangle<int>();
         int count = 0, largest = 0;
         juce::Point<int> where;
         for (int y = 0; y < a.height; ++y)
         {
             if (std::memcmp (a.getLinePointer (y), b.getLinePointer (y), (size_t) a.width * 4) == 0) continue;
             if (moving && panels.contains (5, y)) continue;                     // (their blur follows 20 times a second)
-            for (int x = 0; x < a.width; ++x)
+            for (int x = moving && small.contains (5, y) ? small.getRight() : 0; x < a.width; ++x)     // (the small tiles', too)
                 for (int c = 0; c < 4; ++c)
                 {
                     const int d = std::abs ((int) a.getPixelPointer (x, y)[c] - (int) b.getPixelPointer (x, y)[c]);
@@ -900,23 +901,60 @@ int runWindowTests (int& numChecks)
     e.getControlPanel().onSidechain();
     e.repaint();                                                          same ("closing it");      // (JUCE does that for a child that is on screen)
     struct Size { float screen, window; };
-    for (const auto [screen, s] : { Size { 2.0f, 0.75f }, Size { 2.0f, 1.24f }, Size { 1.0f, 0.75f }, Size { 1.0f, 1.0f }, Size { 1.5f, 1.0f }, Size { 2.0f, 1.0f } })
+    auto sizes = [&] (const juce::String& what)
     {
-        window->scale = screen;
-        e.setSize (juce::roundToInt ((float) StCompEditor::designWidth * s), juce::roundToInt ((float) StCompEditor::designHeight * s));
-        const auto size = juce::String (juce::roundToInt (100.0f * s)) + " % on a screen of " + juce::String (screen, 1) + " pixels a point";
-        play (30, 0.4f);                                                  same ("a window at " + size);
-        play (7, 0.4f);                                                   same ("music in a window at " + size, true);
-    }
+        for (const auto [screen, s] : { Size { 2.0f, 0.75f }, Size { 2.0f, 1.24f }, Size { 1.0f, 0.75f }, Size { 1.0f, 1.0f }, Size { 1.5f, 1.0f }, Size { 2.0f, 1.0f } })
+        {
+            window->scale = screen;
+            e.setSize (juce::roundToInt ((float) StCompEditor::designWidth * s), juce::roundToInt ((float) StCompEditor::designHeight * s));
+            const auto size = juce::String (juce::roundToInt (100.0f * s)) + " % on a screen of " + juce::String (screen, 1) + " pixels a point, " + what;
+            play (30, 0.4f);                                              same ("a window at " + size);
+            play (7, 0.4f);                                               same ("music in a window at " + size, true);
+        }
+    };
+    sizes ("one compressor");
+
+    // two and four of them
+    auto& row = e.getSlotRow();
+    auto select = [&] (int slot)
+    {
+        e.selectSlot (slot);
+        play (4, 0.4f);                                                   same ("the tiles on their way to " + slotName (slot), true);
+        play (60, 0.4f);                                                  same (slotName (slot));
+    };
+    row.getAddButton().onClick();
+    play (4, 0.4f);                                                       same ("a second compressor on its way", true);
+    play (60, 0.4f);                                                      same ("two compressors");
+    set (slotId (1, ids::threshold), -34.0f);        play (40, 0.4f);     same ("the second one's threshold");
+    select (0);
+    row.getRoutingButton().onClick();                play (4, 0.4f);      same ("on the way to parallel", true);
+    play (60, 0.4f);                                                      same ("parallel");
+    for (int i = 0; i < 2; ++i) { row.getAddButton().onClick();  play (60, 0.4f);  same (juce::String (3 + i) + " compressors"); }
+    set (slotBypassId (1), 1.0f);                    play (40, 0.4f);     same ("one of them bypassed");
+    set (slotId (2, ids::ratio), 12.0f);             play (40, 0.4f);     same ("a small tile's ratio");
+    select (2);
+    e.openSidechain();                               play (60, 0.4f);     same ("the side chain of the third");
+    select (1);
+    e.getControlPanel().onSidechain();
+    e.repaint();                                                          same ("closing it again");
+    row.getRoutingButton().onClick();                play (60, 0.4f);     same ("four in series");
+    sizes ("four compressors");
 
     // silence: the levels scroll out of the window, then nothing is painted any more
-    play (900, 0.0f);                                                     same ("silence", true);
-    st::pumpMessages (2.1);                                               // (the meters let go of their hold marks after 2 s on the clock)
-    play (4, 0.0f);
-    const int paints = window->paints;
-    check (paints > 500, "the window was painted while things moved (" + juce::String (paints) + " times)");
-    play (240, 0.0f);
-    check (window->paints == paints, "a silent window rests (" + juce::String (window->paints - paints) + " of 240 frames painted)");
+    auto rests = [&] (const juce::String& what)
+    {
+        play (900, 0.0f);                                                 same ("silence, " + what, true);
+        st::pumpMessages (2.1);                                           // (the meters let go of their hold marks after 2 s on the clock)
+        play (4, 0.0f);
+        const int paints = window->paints;
+        check (paints > 500, "the window was painted while things moved (" + juce::String (paints) + " times)");
+        play (240, 0.0f);
+        check (window->paints == paints, "a silent window rests, " + what + " (" + juce::String (window->paints - paints) + " of 240 frames painted)");
+    };
+    rests ("four compressors");
+    for (int slot = 1; slot < kNumSlots; ++slot) p.removeSlot (slot);
+    play (60, 0.4f);                                                      same ("one compressor again");
+    rests ("one compressor");
     std::cout << "   " << compared << " times compared, largest difference " << most << " / 255\n";
     return failures;
 }

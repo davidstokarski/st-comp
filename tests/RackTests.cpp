@@ -633,6 +633,7 @@ void testActions()
     step ("style of the third", [&] { p.setStyle (2, (int) stcomp::Style::channelVca); }, [&] { return p.getStyle (2) == (int) stcomp::Style::channelVca && p.getStyle (0) == 0; });
     step ("and a released one again", [&] { p.setStyle (2, (int) stcomp::Style::fet); }, [&] { return p.getStyle (2) == (int) stcomp::Style::fet; });
     {
+        p.setSelectedSlot (0);
         const std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
         st::Dropdown* styles = nullptr;
         const std::function<void (juce::Component&)> look = [&] (juce::Component& c)
@@ -649,7 +650,7 @@ void testActions()
             styles->mouseWheelMove (e, { 0.0f, -0.2f, false, false, false });
             check (p.getStyle() == (int) stcomp::Style::channelVca, "the style after the released ones is in it");
             styles->mouseWheelMove (e, { 0.0f, -0.2f, false, false, false });
-            check (p.getStyle() == 0, "and the first one after that");
+            check (p.getStyle() == (int) stcomp::Style::channelVca, "and the last one: the wheel ends there");
         }
     }
     step ("copy", [&] { p.copySlot (0, 3); }, [&] { return p.isSlotOn (3) && std::abs (plain (p, slotId (3, ids::threshold)) + 33.0f) < 0.01f; });

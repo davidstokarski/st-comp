@@ -782,6 +782,7 @@ int runWindowTests (int& numChecks);
 int runSoundTests (int& numChecks);     // SoundTests.cpp
 void recordSound();
 int runRackTests (int& numChecks);      // RackTests.cpp
+int runRackWindowTests (int& numChecks);   // RackWindowTests.cpp
 void printAutoGain();
 void printRackLoad();
 
@@ -800,6 +801,7 @@ static int runTests()
         failures += runStateCompat (checks);
         failures += runSoundTests (checks);
         failures += runRackTests (checks);
+        failures += runRackWindowTests (checks);
     }
     std::cout << (failures == 0 ? "ALL PASSED" : juce::String (failures) + " FAILURES") << "\n";
     return failures == 0 ? 0 : 1;
@@ -829,6 +831,8 @@ struct Snapshotter : juce::Timer
         {
             if (index >= jobs.size()) { stopTimer(); juce::JUCEApplicationBase::quit(); return; }
             p.presets.loadPreset (0);
+            p.setSelectedSlot (0);
+            setParam (p, ids::delta, 0.0f);
             p.uiState.setProperty ("sidechainOpen", false, nullptr);
             if (jobs[index].setup) jobs[index].setup();
             p.applyPendingChanges();
@@ -861,6 +865,7 @@ struct Snapshotter : juce::Timer
 };
 
 juce::File snapshotDir;
+juce::StringArray snapshotNames;       // the numbers of those to make; none = all
 
 struct SnapshotApp : juce::JUCEApplicationBase
 {
@@ -948,6 +953,45 @@ struct SnapshotApp : juce::JUCEApplicationBase
         {
             if (auto* e = dynamic_cast<StCompEditor*> (&ed)) { e->openMultiView(); e->getMultiView()->refresh(); }
         }, 90 });
+
+        // the rack
+        auto rack = [&p, preset] (const juce::String& name, int slot) { return [&p, preset, name, slot] { preset (name); p.setSelectedSlot (slot); }; };
+        snap->jobs.push_back ({ rack ("Vocal Chain (Opto into FET)", 1), "11_two_in_series", 1.0f, {} });
+        snap->jobs.push_back ({ rack ("Tracking Chain (4 in Series)", 0), "12_four_in_series", 1.0f, {} });
+        snap->jobs.push_back ({ rack ("Acoustic Guitar (4 in Parallel)", 3), "13_four_in_parallel", 1.0f, {} });
+        snap->jobs.push_back ({ rack ("Acoustic Guitar (4 in Parallel)", 1), "14_four_in_parallel_small", 0.75f, {} });
+        snap->jobs.push_back ({ rack ("Vocal Chain (Opto into FET)", 0), "15_two_in_series_small", 0.75f, {} });
+        snap->jobs.push_back ({ rack ("Acoustic Guitar (4 in Parallel)", 3), "20_four_in_parallel_smallest", 0.6f, {} });
+        snap->jobs.push_back ({ [&p, preset]
+        {
+            preset ("Tracking Chain (4 in Series)");
+            p.removeSlot (3);
+            p.setSelectedSlot (2);
+            setParam (p, slotBypassId (1), 1.0f);
+            setParam (p, ids::delta, 1.0f);
+            setParam (p, slotId (2, ids::scLowCut), 120.0f);
+        }, "16_three_one_bypassed_delta", 1.0f, {} });
+        for (const auto& [name, scale] : { std::pair<const char*, float> { "17_sidechain_no_input", 1.0f }, { "18_sidechain_no_input_small", 0.75f } })
+            snap->jobs.push_back ({ [&p, preset]
+            {
+                preset ("Vocal Chain (Opto into FET)");
+                p.setSelectedSlot (1);
+                setParam (p, slotId (1, ids::scExternal), 1.0f);
+                setParam (p, slotId (1, ids::scBellGain), 6.0f);
+            }, name, scale, [] (juce::Component& ed)
+            {
+                auto* e = dynamic_cast<StCompEditor*> (&ed);
+                if (e == nullptr) return;
+                e->openSidechain();
+                auto& d = e->getSidechainPopover()->getDisplay();
+                d.mouseMove (st::testing::mouseEvent (d, d.getHandleBounds (1).getCentre()));
+            }, 90 });
+        snap->jobs.push_back ({ rack ("Tracking Chain (4 in Series)", 2), "19_card", 1.0f, [&p] (juce::Component& ed)
+        {
+            if (auto* e = dynamic_cast<StCompEditor*> (&ed)) { e->openMultiView(); e->getMultiView()->refresh(); e->getMultiView()->openCard (p.getInstanceUid(), false); }
+        }, 90 });
+        if (! snapshotNames.isEmpty())
+            snap->jobs.erase (std::remove_if (snap->jobs.begin(), snap->jobs.end(), [] (const auto& j) { return ! snapshotNames.contains (j.name.upToFirstOccurrenceOf ("_", false, false)); }), snap->jobs.end());
         snap->startTimerHz (60);
     }
 };
@@ -1042,7 +1086,8 @@ int main (int argc, char** argv)
         // processor time while it plays, as a DAW's meter shows it (options: st_load.h)
         juce::ScopedJuceInitialiser_GUI gui;
         StCompProcessor p;
-        return st::runLoadTool (p, args, { { "sidechain", [&p] { p.uiState.setProperty ("sidechainOpen", true, nullptr); } } });
+        return st::runLoadTool (p, args, { { "sidechain", [&p] { p.uiState.setProperty ("sidechainOpen", true, nullptr); } },
+                                            { "rack", [&p] { while (p.addSlot() >= 0) {} } } });
     }
     if (args.contains ("--usecases"))
         return runUseCaseVideos (argc, argv);
@@ -1055,6 +1100,7 @@ int main (int argc, char** argv)
     if (args.contains ("--snapshot"))
     {
         snapshotDir = juce::File (args[args.indexOf ("--snapshot") + 1]);
+        for (int i = args.indexOf ("--snapshot") + 2; i < args.size(); ++i) snapshotNames.add (args[i]);
         juce::JUCEApplicationBase::createInstance = &createSnapshotApp;
         return st::runTestApp (argc, argv);
     }
@@ -1073,7 +1119,8 @@ int main (int argc, char** argv)
     {
         juce::ScopedJuceInitialiser_GUI gui;
         int checks = 0;
-        return runRackTests (checks) == 0 ? 0 : 1;
+        const int failed = runRackTests (checks) + runRackWindowTests (checks);
+        return failed == 0 ? 0 : 1;
     }
     if (args.contains ("--sound") || args.contains ("--record-sound"))
     {

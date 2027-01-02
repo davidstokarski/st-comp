@@ -1,9 +1,9 @@
 # Whole-plugin tests: style curves / timing, lookahead, hold, nulls, latency, channel modes, side chain, upward,
-# processor stress, state, presets, multiview (with the installed ST EQ AU loaded in-process) and editor snapshots.
-#   StCompPluginTests [--state-compat] [--sound] [--rack] [--auto-gain] [--rack-load] [--snapshot <dir>] [--video <dir>] [--usecases <dir> [scene ...]]
+# processor stress, state, presets, the rack and its window, multiview (with the installed ST EQ AU loaded in-process) and editor snapshots.
+#   StCompPluginTests [--state-compat] [--sound] [--rack] [--auto-gain] [--rack-load] [--snapshot <dir> [number ...]] [--video <dir>] [--usecases <dir> [scene ...]]
 # Links the plugin's shared-code library, so it exercises the real processor.
 juce_add_console_app(StCompPluginTests PRODUCT_NAME "StCompPluginTests")
-target_sources(StCompPluginTests PRIVATE PluginTests.cpp PictureTests.cpp UseCases.cpp StateCompat.cpp SoundTests.cpp RackTests.cpp)
+target_sources(StCompPluginTests PRIVATE PluginTests.cpp PictureTests.cpp UseCases.cpp StateCompat.cpp SoundTests.cpp RackTests.cpp RackWindowTests.cpp)
 target_compile_features(StCompPluginTests PRIVATE cxx_std_20)
 target_link_libraries(StCompPluginTests PRIVATE STCOMP)
 target_include_directories(StCompPluginTests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../Source")
