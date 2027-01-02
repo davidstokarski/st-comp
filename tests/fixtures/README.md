@@ -24,6 +24,14 @@ the values of `style07` and became `user_full`); `preset_a`, `preset_b` (factory
 The display range and time are native menus in the old editor, which the capture can't click: those settings were put into the
 session the way the editor writes them, then the old editor was opened and the plug-in saved them itself.
 
+## The sound of 0.3.9
+
+`sound-0.3.9.csv` (gzip): one row per render of `../SoundTests.cpp` (`StCompPluginTests --sound`), printed by the code of 0.3.9 before
+its engine became a rack (`--record-sound`, optimised arm64 build): name, latency, level, and a hash of everything played so far after
+every eighth block. 260 settings with random values, in a third of them with parameters that move, and the 26 factory presets, each as a
+session of that version. On the same kind of build the samples must be the same ones; elsewhere the level counts (0.2 dB). Range and Drive
+don't move there: since then both are smoothed while they do.
+
 ## Exact or with a tolerance
 
 Two instances, VST3 and AU, 0.1.0 and 0.1.1 all give the same bits.

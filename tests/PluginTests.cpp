@@ -768,6 +768,8 @@ static void testEditorAndMultiView()
 int runStateCompat (int& numChecks);    // StateCompat.cpp
 int runPictureTests (int& numChecks);   // PictureTests.cpp
 int runWindowTests (int& numChecks);
+int runSoundTests (int& numChecks);     // SoundTests.cpp
+void recordSound();
 
 static int runTests()
 {
@@ -782,6 +784,7 @@ static int runTests()
         failures += runPictureTests (checks);
         failures += runWindowTests (checks);
         failures += runStateCompat (checks);
+        failures += runSoundTests (checks);
     }
     std::cout << (failures == 0 ? "ALL PASSED" : juce::String (failures) + " FAILURES") << "\n";
     return failures == 0 ? 0 : 1;
@@ -1045,6 +1048,15 @@ int main (int argc, char** argv)
         StCompProcessor p;   // (sets the theme)
         int checks = 0;
         const int failed = runPictureTests (checks) + runWindowTests (checks);
+        std::cout << checks << " checks, " << failed << " failures\n";
+        return failed == 0 ? 0 : 1;
+    }
+    if (args.contains ("--sound") || args.contains ("--record-sound"))
+    {
+        juce::ScopedJuceInitialiser_GUI gui;
+        if (args.contains ("--record-sound")) { recordSound(); return 0; }
+        int checks = 0;
+        const int failed = runSoundTests (checks);
         std::cout << checks << " checks, " << failed << " failures\n";
         return failed == 0 ? 0 : 1;
     }
