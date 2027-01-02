@@ -6,8 +6,9 @@ namespace stcomp
 {
 
 /** The main display (level history), see HistoryRaster: input, output and gain change (reduction in purple, upward gain
-    in blue) on one dB scale, newest at the right. The threshold is a line you drag (anywhere on it, or by its pill
-    handle); on the handle a double-click types a value and Cmd / Ctrl / Alt-click resets, like a knob. The running style is a chip at the top left; click it for the style menu.
+    in blue) on one dB scale, newest at the right: those of the compressor that is selected, or of the plug-in while it has only
+    one. The threshold is a line you drag (anywhere on it, or by its pill handle); on the handle a double-click types a value and
+    Cmd / Ctrl / Alt-click resets, like a knob. The running style is a chip at the top left; click it for the style menu.
 
     Its background is transparent, and it reaches below the plot, under the panels that float over it. */
 class LevelDisplay : public juce::Component, public juce::SettableTooltipClient
@@ -16,6 +17,9 @@ public:
     explicit LevelDisplay (StCompProcessor&);
 
     void tick (double dt);
+    /** The compressor whose levels, threshold and style it shows. Not while isHeld(): a drag stays with the one it began on. */
+    void setSlot (int);
+    bool isHeld() const noexcept { return dragging; }
     /** dB shown from the top (0 dB) to the bottom (-range). */
     void setRangeDb (float r) { rangeDb = r; repaint(); }
     float getRangeDb() const noexcept { return rangeDb; }
@@ -52,19 +56,23 @@ public:
 
 private:
     StCompProcessor& proc;
-    st::HistoryReader reader;
+    int slot = 0;
+    const st::LevelHistory* heard = nullptr;
+    std::unique_ptr<st::HistoryReader> reader;
     st::SmoothScroll scroll;
     HistoryRaster raster;
     float rangeDb = 48.0f, seconds = 4.0f;
     bool hoverLine = false, hoverChip = false, dragging = false;
     st::Animated lineLit, chipLit;
-    float dragStartDb = 0.0f, dragStartY = 0.0f;
+    float dragStartDb = 0.0f;
+    st::PointerTrail trail;
+    st::WheelTurn wheel;
     float shownThreshold = 0.0f;        // only tick() moves it, and has both places painted: the parameter can change at any time, also in between
     int shownStyle = -1, pictures = 0;
     bool upward = false;                // the colour of the gain change, likewise
     juce::Rectangle<float> chip;
-    int chipStyle = -1;                 // what the chip was measured for
-    float chipNameWidth = 0.0f, chipAboutWidth = 0.0f;
+    int chipStyle = -1, chipSlot = -1;  // what the chip was measured for (slot -1: the only one, not written)
+    float chipSlotWidth = 0.0f, chipNameWidth = 0.0f, chipAboutWidth = 0.0f;
 
     juce::String valueText;             // the threshold's value as outlines (it has a dark edge, so it reads on anything)
     juce::Path valueGlyphs, valueEdge;
@@ -72,8 +80,11 @@ private:
     // what stands still over the moving levels
     st::StillPicture<std::array<float, 1>> stillScale;
     st::StillPicture<std::array<float, 3>> stillThreshold;
-    st::StillPicture<std::array<float, 2>> stillChip;
+    st::StillPicture<std::array<float, 3>> stillChip;
 
+    juce::String id (const juce::String& base) const { return slotId (slot, base); }
+    void listenToHistory();
+    int slotInChip() const noexcept { return proc.getNumSlotsOn() > 1 ? slot : -1; }
     float dbToY (float db) const;
     juce::Rectangle<float> handleAt (float db) const;
     float gridStep() const noexcept { return rangeDb <= 30.0f ? 3.0f : (rangeDb <= 50.0f ? 6.0f : 12.0f); }
@@ -89,35 +100,70 @@ private:
 };
 
 //==============================================================================
-/** Transfer curve (input dB -> output dB) of the running style, with the live detector level as a dot riding it.
-    Drag sideways to move the threshold, up / down to change the ratio. It paints only its contents: the glass it lies
-    on is a st::FrostPane of the same size, placed below it by the editor. */
+/** One compressor as a tile: the transfer curve (input dB -> output dB) of its style.
+
+    Large, for the selected one: the live detector level is a dot riding the curve; drag sideways to move the threshold, up / down to
+    change the ratio. Small, for the others: a bar at the foot shows the gain change, and a click selects it. In between it eases.
+    With more than one compressor it has a number, a power button that bypasses it and a menu (right-click).
+    It paints only its contents: the glass it lies on is a st::FrostPane of the same size (see SlotRow). */
 class KneeView : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    explicit KneeView (StCompProcessor&);
+    explicit KneeView (StCompProcessor&, int slot = 0);
+    static constexpr int largeSize = 154, smallSize = 87;
+
+    /** 0 = small, 1 = large; its bounds follow that (SlotRow). */
+    void setGrown (float g) { if (! juce::exactlyEqual (grown, g)) { grown = g; curve.clear(); repaint(); } }
+    /** The only compressor: it has no number, and looks like ST Comp did when it had one. */
+    void setAlone (bool b) { if (alone != b) { alone = b; updateHelp(); repaint(); } }
+    bool isHeld() const noexcept { return dragging; }
+    /** The radius of the glass that it lies on. */
+    float getCorner() const noexcept { return between (10.0f, 12.8f); }
+    /** The power button (empty while it is the only one). */
+    juce::Rectangle<float> getPowerBounds() const;
+    std::function<void()> onSelect, onMenu;
+
     void tick (double dt);
     void forgetPictures() { still.clear(); }
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
-    void mouseEnter (const juce::MouseEvent&) override { hover = true; }
-    void mouseExit (const juce::MouseEvent&) override { hover = false; }
+    void mouseEnter (const juce::MouseEvent& e) override { hover = true; mouseMove (e); }
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override { hover = overPower = false; }
 
 private:
     StCompProcessor& proc;
+    const int slot;
     st::LiveLevels live;
-    float liveDb = -120.0f;
+    float liveDb = -120.0f, grown = 1.0f, shownChange = 0.0f;
+    bool alone = true, bypassed = false, overPower = false;
     CompSettings last;
     juce::Path curve;
     juce::Point<float> shownDot;
-    st::StillPicture<std::pair<CompSettings, float>> still;     // all but the dot
-    bool hover = false, dragging = false;
+    struct Look
+    {
+        CompSettings settings;
+        std::array<float, 2> easing;        // lit, grown
+        bool alone, bypassed, overPower;
+        bool operator== (const Look&) const = default;
+    };
+    st::StillPicture<Look> still;       // all but the dot and the bar
+    bool hover = false;
     st::Animated lit;
-    float startThreshold = 0.0f, startRatioNorm = 0.0f;
+    bool dragging = false;
+    st::HeldPointer pointer;
+    st::PointerTrail trail;
+    juce::Point<float> trailSoFar;
+    float threshold = 0.0f, ratio = 0.0f;       // 0..1, not rounded
     static constexpr float lo = -60.0f, hi = 0.0f;
+    float between (float small, float large) const noexcept { return small + (large - small) * grown; }
+    float headHeight() const noexcept { return between (26.0f, 33.0f); }
     juce::Rectangle<float> plotArea() const;
+    juce::Rectangle<float> barArea() const;
+    bool isLarge() const noexcept { return grown > 0.5f; }
+    void updateHelp();
     juce::Point<float> dot() const;
     void paintStill (juce::Graphics&);
     void rebuild (juce::Rectangle<float>);
@@ -153,17 +199,22 @@ private:
 //==============================================================================
 /** The side-chain filter: the detector's spectrum (before the filter, grey threads) with the filter response on top in
     warm white and three handles: low cut (drag sideways), bell (drag anywhere, wheel = Q) and high cut. Double-click a handle to turn
-    it off. */
+    it off. Alt-drag one, or press the headphones beside its value, to hear what the detector hears. */
 class SidechainDisplay : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    explicit SidechainDisplay (StCompProcessor&);
+    explicit SidechainDisplay (StCompProcessor&, int slot = 0);
+    ~SidechainDisplay() override { listenedAt = 0.0; letGo(); }     // (closed while it listens)
     void tick (double dt);
+    bool isHeld() const noexcept { return dragging >= 0 || pressedListen; }
+    /** The handle of the low cut (0), the bell (1) or the high cut (2), and the headphones beside its value while it is pointed at. */
+    juce::Rectangle<float> getHandleBounds (int which) const { return handle (which); }
+    juce::Rectangle<float> getListenBounds (int which) const { return label (which).listen; }
     void forgetPictures() { under = {}; spectrumScale = 0.0f; stillHandles.clear(); }
     void paint (juce::Graphics&) override;
     void resized() override { forgetPictures(); }
     void mouseMove (const juce::MouseEvent&) override;
-    void mouseExit (const juce::MouseEvent&) override { hover = -1; repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { hover = -1; overListen = false; repaint(); }
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
@@ -172,6 +223,7 @@ public:
 
 private:
     StCompProcessor& proc;
+    const int slot;
     st::SpectrumAnalyzer analyzer;
     SidechainSettings last;
     juce::Path response;
@@ -185,10 +237,18 @@ private:
     {
         SidechainSettings settings;
         int hover, dragging;
+        bool listening, overListen, noKey;
         bool operator== (const Handles&) const = default;
     };
     st::StillPicture<Handles> stillHandles;
     int hover = -1, dragging = -1;   // 0 = low cut, 1 = bell, 2 = high cut
+    bool listening = false, noKey = false, overListen = false;      // as shown; noKey: External is on and nothing comes in
+    bool pressedListen = false, wasListening = false, holdsListen = false;
+    double listenedAt = 0.0;
+    juce::Point<float> dragStart;
+    st::PointerTrail trail;
+    st::WheelTurn wheel;
+    struct Label { juce::String text; juce::Rectangle<float> area, listen; };
     static constexpr float minHz = 20.0f, maxHz = 20000.0f, minDb = -90.0f, maxDb = 0.0f, eqRange = 30.0f;
 
     void renderLayers (float scale);
@@ -199,6 +259,11 @@ private:
     float xToHz (float x) const;
     float eqDbToY (float db) const;
     float yToEqDb (float y) const;
+    juce::String id (const juce::String& base) const { return slotId (slot, base); }
+    bool isOn (int which) const;
+    Label label (int which) const;
+    void listen (bool);
+    void letGo();
     juce::Rectangle<float> handle (int which) const;
     int handleAt (juce::Point<float>) const;
 };

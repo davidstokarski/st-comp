@@ -3,6 +3,9 @@
 namespace stcomp
 {
 
+/** What a new compressor has, not the parameter's default (that one is for old sessions). */
+static float linkReset() { return 50.0f; }
+
 //==============================================================================
 BarButton::BarButton (const juce::String& text, const juce::String& tooltip) : juce::Button (text)
 {
@@ -14,16 +17,20 @@ void BarButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
 {
     const auto& t = st::Theme::get();
     const auto r = getLocalBounds().toFloat().reduced (0.5f);
-    const bool lit = isLit && isLit();
+    const bool lit = state.isNotEmpty();
     st::paint::liftedTab (g, r, 6.4f, highlighted || down, lit ? t.accent : juce::Colour());
-    if (lit)
-    {
-        g.setColour (t.accent);
-        g.fillEllipse (juce::Rectangle<float> (4.8f, 4.8f).withCentre ({ r.getX() + 11.2f, r.getCentreY() }));
-    }
-    g.setFont (st::fonts::semibold (12.4f));
+    const auto font = st::fonts::semibold (12.4f);
+    g.setFont (font);
     g.setColour (lit ? t.accent.interpolatedWith (juce::Colours::white, 0.45f) : highlighted ? t.text : t.silkInkQuiet);
-    g.drawText (getButtonText(), r.translated (lit ? 4.8f : 0.0f, 0.0f), juce::Justification::centred, false);
+    if (! lit) { g.drawText (getButtonText(), r, juce::Justification::centred, false); return; }
+    // the light, the name and what is on, as one in the middle
+    const float w = st::fonts::stringWidth (font, getButtonText()), more = state.isEmpty() ? 0.0f : 6.0f + st::fonts::stringWidth (font, state);
+    auto text = r.withSizeKeepingCentre (11.0f + w + more + 1.0f, r.getHeight());
+    const auto light = text.removeFromLeft (11.0f);
+    g.drawText (getButtonText(), text, juce::Justification::centredLeft, false);
+    g.setColour (t.accent);
+    g.drawText (state, text, juce::Justification::centredRight, false);
+    g.fillEllipse (juce::Rectangle<float> (4.8f, 4.8f).withCentre ({ light.getX() + 2.4f, r.getCentreY() }));
 }
 
 //==============================================================================
@@ -46,7 +53,7 @@ void PanelKnob::paint (juce::Graphics& g)
     const bool hot = isShowingValue();
     style::paintKnobFace (g, centre, radius, hot ? 0.045f : 0.0f);
 
-    const float r = radius - 4.0f, angle = style::knobAngle (getNormalised());
+    const float r = radius - 4.0f, angle = style::knobAngle (getDialPosition());
     g.setColour (t.accent);
     if (fromCentre && std::abs (angle) < 0.01f)
     {
@@ -58,12 +65,12 @@ void PanelKnob::paint (juce::Graphics& g)
         style::strokeArc (g, centre, r, fromCentre ? 0.0f : -style::knobTravel, angle, 2.24f);
 
     g.setColour (hot ? t.text : t.silkInk);
-    style::textOn (g, hot ? getParameter().getCurrentValueAsText() : caption, st::fonts::semibold (12.4f), centre.x, centre.y + captionDrop + 3.6f);
+    style::textOn (g, hot ? getValueText() : caption, st::fonts::semibold (12.4f), centre.x, centre.y + captionDrop + 3.6f);
 }
 
 //==============================================================================
-ThresholdDial::ThresholdDial (StCompProcessor& p)
-    : st::Knob (p.param (ids::threshold), &p.undoManager, "Threshold"), proc (p), live (p.getEngine().history)
+ThresholdDial::ThresholdDial (StCompProcessor& p, int s)
+    : st::Knob (p.param (slotId (s, ids::threshold)), &p.undoManager, "Threshold"), proc (p), slot (s), live (p.getEngine().getSlot (s).history)
 {
 }
 
@@ -95,7 +102,7 @@ void ThresholdDial::tick (double dt)
 {
     live.update (dt, 0.12f);
     const float db = live.grDb;
-    if (const bool up = proc.isUpward(); up != upward)
+    if (const bool up = proc.isUpward (slot); up != upward)
     {
         upward = up;
         sinceText = 1.0;
@@ -204,16 +211,57 @@ void ThresholdDial::paintStill (juce::Graphics& g, const juce::String& value)
 }
 
 //==============================================================================
-ControlPanel::ControlPanel (StCompProcessor& p) : proc (p)
+ControlPanel::ControlPanel (StCompProcessor& p) : proc (p), slot (p.getSelectedSlot())
+{
+    addAndMakeVisible (left);
+    addAndMakeVisible (right);
+    sidechain.onClick = [this] { if (onSidechain) onSidechain(); };
+    setInterceptsMouseClicks (false, true);   // between and above the panels the display gets the mouse
+    right.addAndMakeVisible (autoGain);
+    right.addAndMakeVisible (sidechain);
+    addChildComponent (ghost);
+    build();
+    startTimerHz (10);
+}
+
+void ControlPanel::setSlot (int newSlot)
+{
+    if (newSlot == slot) return;
+    st::ValueEntry::closeAny();                         // what was typed belongs to the one before
+    if (isShowing() || getWidth() > 0)
+    {
+        ghost.setVisible (false);
+        ghost.picture = createComponentSnapshot (getLocalBounds(), true, juce::jmax (1.0f, 2.0f * juce::Component::getApproximateScaleFactorForComponent (this)));
+        ghost.left = 1.0f;
+    }
+    slot = newSlot;
+    build();
+    resized();
+    ghost.setAlpha (ghost.left);
+    ghost.setVisible (ghost.left > 0.0f);
+    ghost.toFront (false);
+}
+
+void ControlPanel::tick (double dt)
+{
+    dial->tick (dt);
+    if (ghost.left <= 0.0f) return;
+    ghost.left -= (float) dt / 0.12f;
+    if (ghost.left > 0.0f) { ghost.setAlpha (ghost.left); return; }
+    ghost.setVisible (false);
+    ghost.picture = {};
+}
+
+/** All that belongs to one compressor: a shell control is bound to its parameter for life. */
+void ControlPanel::build()
 {
     const auto& t = st::Theme::get();
     auto* um = &proc.undoManager;
     constexpr float small = 19.2f, medium = 21.6f;
-
-    addAndMakeVisible (left);
-    addAndMakeVisible (right);
+    dial = nullptr;
+    knobs.clear();
     {
-        auto d = std::make_unique<ThresholdDial> (proc);
+        auto d = std::make_unique<ThresholdDial> (proc, slot);
         dial = d.get();
         dial->setTooltip ("Threshold: level where compression starts (also draggable in the display). The ring shows the live gain change.");
         addAndMakeVisible (*dial);
@@ -223,51 +271,40 @@ ControlPanel::ControlPanel (StCompProcessor& p) : proc (p)
     knob (left, ids::knee, "Knee", small, "Width of the soft transition around the threshold");
     knob (left, ids::range, "Range", small, "Most gain change the compressor may apply");
     knob (left, ids::attack, "Attack", small, "How fast gain reduction starts. Longer lets more of each transient through.");
-    knob (left, ids::release, "Release", small, "How fast gain reduction recovers");
+    knob (left, ids::release, "Release", small, "How fast gain reduction recovers. Below about 5 ms it follows single cycles of the lows and distorts: Hold helps.")
+        .setLowerRange (&proc.param (slotId (slot, ids::releaseFast)));
     knob (left, ids::hold, "Hold", small, "How long gain reduction waits before it starts to release");
     knob (left, ids::lookahead, "Lookahead", small, "Delays the audio so the detector sees peaks coming (adds latency)");
     knob (right, ids::drive, "Drive", medium, "Saturation after compression (pick the character above)");
     knob (right, ids::mix, "Mix", small, "Parallel compression: blend of dry and compressed signal (latency aligned)");
     knob (right, ids::outputGain, "Output", medium, "Output gain (make-up)").setFromCentre (true);
-    knob (right, ids::stereoLink, "Link", small, "Stereo link: 100% = one gain for both channels");
+    knob (right, ids::stereoLink, "Link", small, "Stereo link: 100% = one gain for both channels").getResetValue = linkReset;
 
-    styleBox = std::make_unique<st::Dropdown> (proc.param (ids::style), um);
+    styleBox = std::make_unique<st::Dropdown> (proc.param (slotId (slot, ids::style)), um);
     styleBox->setGreyStyle (true);
-    styleBox->setTooltip ("Style: the compressor design (modern or vintage). Each has its own detector, curve, timing and colour.");
+    styleBox->setTooltip ("Style: the compressor design (modern, vintage or upward). Each has its own detector, curve, timing and colour.");
     styleBox->buildMenu = [] (int current) { return buildStyleMenu (current); };
-    styleBox->setList ({ kNumStyles, [this] { return proc.getStyle(); }, [] (int i) { return juce::String (getStyleInfo (i).name); }, [this] (int i) { proc.setStyle (0, i); } });
+    styleBox->setList ({ kNumStyles, [this, of = slot] { return proc.getStyle (of); }, [] (int i) { return juce::String (getStyleInfo (i).name); }, [this, of = slot] (int i) { proc.setStyle (of, i); } });
+    left.addAndMakeVisible (*styleBox);
 
-    character = std::make_unique<st::Dropdown> (proc.param (ids::character), um);
+    character = std::make_unique<st::Dropdown> (proc.param (slotId (slot, ids::character)), um);
     character->setGreyStyle (true);
     character->setTooltip ("Saturation after the compressor: Tube (even), Diode (gritty), Tape (soft, darker), Transformer (thick lows), Bright (airy highs)");
+    right.addAndMakeVisible (*character);
 
-    autoRelease = std::make_unique<st::ToggleChip> (proc.param (ids::autoRelease), um, "Auto", t.accent2);
+    autoRelease = std::make_unique<st::ToggleChip> (proc.param (slotId (slot, ids::autoRelease)), um, "Auto", t.accent2);
     autoRelease->setGreyStyle (true);
     autoRelease->setTooltip ("Programme-dependent release: short peaks recover fast, sustained compression slowly");
-    autoGain = std::make_unique<st::ToggleChip> (proc.param (ids::autoGain), um, "Auto Gain", t.accent2);
-    autoGain->setGreyStyle (true);
-    autoGain->setTooltip ("Make-up gain: as loud as the input, to compare honestly. Measured, or in older sessions estimated from the curve (and the drive)");
-
-    sidechain.isLit = [this]
-    {
-        const auto s = proc.getSidechainSettings();
-        auto on = [this] (const juce::String& id) { return proc.apvts.getRawParameterValue (id)->load() > 0.5f; };
-        return on (ids::scExternal) || on (ids::scListen) || SidechainEq::lowCutOn (s) || SidechainEq::highCutOn (s)
-               || SidechainEq::bellOn (s) || std::abs (s.gainDb) > 0.05f;
-    };
-    sidechain.onClick = [this] { if (onSidechain) onSidechain(); };
-
-    setInterceptsMouseClicks (false, true);   // between and above the panels the display gets the mouse
-    left.addAndMakeVisible (*styleBox);
     left.addAndMakeVisible (*autoRelease);
-    for (juce::Component* c : { (juce::Component*) character.get(), (juce::Component*) autoGain.get(), (juce::Component*) &sidechain })
-        right.addAndMakeVisible (c);
-    startTimerHz (10);
+
+    driveDimmed = false;
+    shownStyle = -1;
+    timerCallback();
 }
 
 PanelKnob& ControlPanel::knob (Side& side, const juce::String& id, const char* label, float radius, const char* tip)
 {
-    auto k = std::make_unique<PanelKnob> (proc.param (id), &proc.undoManager, label, radius);
+    auto k = std::make_unique<PanelKnob> (proc.param (slotId (slot, id)), &proc.undoManager, label, radius);
     auto& ref = *k;
     ref.setTooltip (tip);
     side.addAndMakeVisible (ref);
@@ -278,17 +315,31 @@ PanelKnob& ControlPanel::knob (Side& side, const juce::String& id, const char* l
 st::Knob* ControlPanel::getKnob (const juce::String& id) const
 {
     for (auto& k : knobs)
-        if (k->getParameter().getParameterID() == id) return k.get();
+        if (k->getParameter().getParameterID() == slotId (slot, id)) return k.get();
     return nullptr;
+}
+
+/** What the side chain does, in a word or two for its button. */
+juce::String ControlPanel::sidechainState() const
+{
+    const auto s = proc.getSidechainSettings (slot);
+    auto on = [this] (const juce::String& id) { return proc.apvts.getRawParameterValue (slotId (slot, id))->load() > 0.5f; };
+    if (on (ids::scListen)) return "Listen";
+    const bool ext = on (ids::scExternal), eq = SidechainEq::lowCutOn (s) || SidechainEq::highCutOn (s) || SidechainEq::bellOn (s) || std::abs (s.gainDb) > 0.05f;
+    return ext && eq ? "Ext+EQ" : ext ? "Ext" : eq ? "EQ" : "";
 }
 
 void ControlPanel::timerCallback()
 {
-    const bool lit = sidechain.isLit();
-    if (lit != lastLit) { lastLit = lit; sidechain.repaint(); }
-    if (const int now = proc.getStyle(); now != shownStyle) { shownStyle = now; styleBox->repaint(); }
+    if (const auto state = sidechainState(); state != sidechain.getState() || sidechain.getWidth() == 0)
+    {
+        sidechain.setState (state);
+        placeSidechain();
+    }
+    autoGain.showGain();
+    if (const int now = proc.getStyle (slot); now != shownStyle) { shownStyle = now; styleBox->repaint(); }
     // Drive does nothing with the Clean character: say so by dimming it
-    const bool clean = proc.apvts.getRawParameterValue (ids::character)->load() < 0.5f;
+    const bool clean = proc.apvts.getRawParameterValue (slotId (slot, ids::character))->load() < 0.5f;
     if (auto* d = getKnob (ids::drive); d != nullptr && clean != driveDimmed)
     {
         driveDimmed = clean;
@@ -298,11 +349,50 @@ void ControlPanel::timerCallback()
     }
 }
 
+/** Over the Link knob, wider while it says what is on. */
+void ControlPanel::placeSidechain()
+{
+    const int width = sidechain.getState().isEmpty() ? 97 : 127;
+    sidechain.setBounds (365 - width / 2, 10, width, 22);
+    right.repaint();
+}
+
+ControlPanel::AutoGainChip::AutoGainChip (StCompProcessor& p) : st::ToggleChip (p.param (ids::autoGain), &p.undoManager, "Auto Gain", st::Theme::get().accent2), proc (p)
+{
+    setGreyStyle (true);
+    extendContextMenu = [this] (juce::PopupMenu& m)
+    {
+        const int mode = juce::roundToInt (proc.apvts.getRawParameterValue (ids::autoGainMode)->load());
+        for (const auto& [value, text] : { std::pair<AutoGain, const char*> { AutoGain::measured, "Measure the loudness" }, { AutoGain::curve, "Estimate from the curve" } })
+            m.addItem (juce::PopupMenu::Item (text).setTicked (mode == (int) value).setAction ([this, v = value] { proc.setAutoGainMode (v); }));
+        m.addSeparator();
+    };
+}
+
+void ControlPanel::AutoGainChip::mouseUp (const juce::MouseEvent& e)
+{
+    if (e.mods.isPopupMenu()) { st::ToggleChip::mouseUp (e); return; }
+    if (! getLocalBounds().contains (e.getPosition())) return;
+    st::ValueEntry::closeAny();
+    proc.setAutoGain (! isOn());
+}
+
+/** The make-up gain it adds right now, in its tooltip. */
+void ControlPanel::AutoGainChip::showGain()
+{
+    const bool measured = proc.apvts.getRawParameterValue (ids::autoGainMode)->load() > 0.5f;
+    const int tenths = isOn() && (measured || proc.getNumSlotsOn() == 1) ? juce::roundToInt (proc.getEngine().makeupDb.load() * 10.0f) : 9999;
+    if (const int now = 2 * tenths + (measured ? 1 : 0); now == std::exchange (shown, now)) return;
+    setTooltip (juce::String (measured ? "Make-up gain by measured loudness: as loud as the input, to compare honestly." : "Make-up gain estimated from the curve and the drive. Right-click to measure it instead.")
+                + (tenths != 9999 ? " Now " + st::card::signedText ((float) tenths * 0.1f) + " dB." : juce::String()));
+}
+
 void ControlPanel::resized()
 {
     dial->setBounds ((getWidth() - ThresholdDial::size) / 2, 0, ThresholdDial::size, ThresholdDial::size);
     left.setBounds (getGlassBounds (0));
     right.setBounds (getGlassBounds (1));
+    ghost.setBounds (getLocalBounds());
 
     auto at = [this] (const juce::String& id, float x, int width = 53) { static_cast<PanelKnob*> (getKnob (id))->place (x, 65.4f, width); };
     constexpr int tabY = 10, tabH = 22;
@@ -321,10 +411,10 @@ void ControlPanel::resized()
     character->setBounds (57, tabY, 91, tabH);
     at (ids::drive, 75.2f, 64);
     at (ids::mix, 152.0f, 64);
-    autoGain->setBounds (190, tabY, 74, tabH);
+    autoGain.setBounds (190, tabY, 74, tabH);
     at (ids::outputGain, 227.2f, 64);
     right.divider = 289.6f;
-    sidechain.setBounds (317, tabY, 97, tabH);
+    placeSidechain();
     at (ids::stereoLink, 365.6f, 64);
 }
 
@@ -338,7 +428,9 @@ FooterBar::FooterBar (StCompProcessor& p)
     : quality (p.param (ids::quality), &p.undoManager),
       channels (p.param (ids::channelMode), &p.undoManager),
       input (p.param (ids::inputGain), &p.undoManager, "In"),
-      bypass (p.param (ids::bypass), &p.undoManager, "Bypass", st::Theme::get().accent)
+      output (p.param (ids::rackGain), &p.undoManager, "Out"),
+      delta (p.param (ids::delta), &p.undoManager, "Delta"),
+      bypass (p.param (ids::bypass), &p.undoManager, "Bypass")
 {
     quality.setFlatStyle (true);
     quality.setCaption ("Oversampling");
@@ -348,7 +440,10 @@ FooterBar::FooterBar (StCompProcessor& p)
     channels.setTooltip ("Stereo, mid / side, or one channel only (mid, side, left or right): the others pass untouched");
     input.setFlatStyle (true);
     input.setTooltip ("Input gain into the compressor (the Mix dry signal gets it too)");
-    bypass.setFlatStyle (true);
+    output.setFlatStyle (true);
+    output.setTooltip ("Output gain of the whole plug-in, after Auto Gain");
+    delta.setPressAndHold (true);
+    delta.setTooltip ("Delta: hear only what compression takes away (or adds), without Drive and make-up gain. Click to switch it, or press and hold to listen until you let go.");
     bypass.setTooltip ("Bypass (latency compensated)");
     range.setDropdownArrow (true);
     speed.setDropdownArrow (true);
@@ -371,7 +466,8 @@ FooterBar::FooterBar (StCompProcessor& p)
     };
 
     for (juce::Component* c : { (juce::Component*) &quality, (juce::Component*) &channels, (juce::Component*) &range,
-                                (juce::Component*) &speed, (juce::Component*) &input, (juce::Component*) &bypass })
+                                (juce::Component*) &speed, (juce::Component*) &input, (juce::Component*) &output,
+                                (juce::Component*) &delta, (juce::Component*) &bypass })
         addAndMakeVisible (c);
     refreshText();
 }
@@ -392,7 +488,7 @@ void FooterBar::refreshText()
     repaint();
 }
 
-static constexpr float footerDividers[] = { 177.6f, 342.4f, 481.6f, 928.0f };
+static constexpr float footerDividers[] = { 177.6f, 342.4f, 481.6f, 606.0f, 845.0f, 928.0f };
 
 void FooterBar::paint (juce::Graphics& g)
 {
@@ -407,26 +503,34 @@ void FooterBar::resized()
     channels.setBounds (182, 1, 160, h);
     range.setBounds (347, 1, 135, h);
     speed.setBounds (486, 1, 108, h);
-    input.setBounds (793, 1, 130, h);
+    input.setBounds (614, 1, 110, h);
+    output.setBounds (726, 1, 114, h);
+    delta.setBounds (850, 1, 74, h);
     bypass.setBounds (934, 1, 110, h);
 }
 
-void FooterBar::BypassChip::paint (juce::Graphics& g)
+FooterBar::LightChip::LightChip (juce::RangedAudioParameter& p, juce::UndoManager* um, const juce::String& text)
+    : st::ToggleChip (p, um, text, st::Theme::get().accent), name (text)
+{
+    setFlatStyle (true);
+}
+
+void FooterBar::LightChip::paint (juce::Graphics& g)
 {
     const auto& t = st::Theme::get();
     const auto font = st::fonts::semibold (14.0f);
-    const float w = st::fonts::stringWidth (font, "Bypass"), x = (float) getWidth() * 0.5f, y = (float) getHeight() * 0.5f;
+    const float w = st::fonts::stringWidth (font, name), x = (float) getWidth() * 0.5f, y = (float) getHeight() * 0.5f;
     if (isOn())
     {
         g.setColour (t.accent);
         g.fillEllipse (juce::Rectangle<float> (4.8f, 4.8f).withCentre ({ x - w * 0.5f - 9.0f, y + 0.3f }));
     }
     g.setColour (isOn() ? t.accent.interpolatedWith (juce::Colours::white, 0.45f) : isMouseOver() ? t.text : t.silkInkQuiet);
-    style::textOn (g, "Bypass", font, x, y + 4.2f);
+    style::textOn (g, name, font, x, y + 4.2f);
 }
 
 //==============================================================================
-SidechainPopover::SidechainPopover (StCompProcessor& p) : frame (p), display (p)
+SidechainPopover::SidechainPopover (StCompProcessor& p, int slot) : frame (p, slot), display (p, slot)
 {
     setInterceptsMouseClicks (false, true);   // the margin around the panel lets clicks through
     setWantsKeyboardFocus (true);
@@ -442,14 +546,26 @@ void SidechainPopover::resized()
     display.setBounds (frame.getContentBounds().removeFromTop (Frame::spectrumHeight));
 }
 
-SidechainPopover::Frame::Frame (StCompProcessor& p)
-    : st::Popover ("Side Chain", "what the detector hears"),
-      external (p.param (ids::scExternal), &p.undoManager, "External", st::Theme::get().accent2),
-      listen (p.param (ids::scListen), &p.undoManager, "Listen", st::Theme::get().accent2)
+SidechainPopover::Frame::ListenChip::ListenChip (StCompProcessor& p, int s)
+    : st::ToggleChip (p.param (slotId (s, ids::scListen)), &p.undoManager, "Listen", st::Theme::get().accent2), proc (p), slot (s)
 {
-    auto make = [this, &p] (const juce::String& id, const char* label, const char* tip)
+    setPressAndHold (true);
+}
+
+void SidechainPopover::Frame::ListenChip::mouseDown (const juce::MouseEvent& e)
+{
+    st::ToggleChip::mouseDown (e);
+    if (gestureActive) proc.stopListening (slot);
+}
+
+SidechainPopover::Frame::Frame (StCompProcessor& p, int slot)
+    : st::Popover ("Side Chain", (p.getNumSlotsOn() > 1 ? slotName (slot) + ": " : juce::String()) + "what the detector hears"),
+      external (p.param (slotId (slot, ids::scExternal)), &p.undoManager, "External", st::Theme::get().accent2),
+      listen (p, slot)
+{
+    auto make = [this, &p, slot] (const juce::String& id, const char* label, const char* tip)
     {
-        auto k = std::make_unique<PanelKnob> (p.param (id), &p.undoManager, label, 19.2f);
+        auto k = std::make_unique<PanelKnob> (p.param (slotId (slot, id)), &p.undoManager, label, 19.2f);
         k->setFromCentre (id == ids::scGain || id == ids::scBellGain);
         k->setTooltip (tip);
         addAndMakeVisible (*k);
@@ -462,11 +578,12 @@ SidechainPopover::Frame::Frame (StCompProcessor& p)
     make (ids::scBellQ, "Q", "Width of the bell (narrower = higher)");
     make (ids::scHighCut, "High Cut", "The detector ignores the highs above this");
     make (ids::stereoLink, "Link", "Stereo link: 100% = one gain for both channels");
+    knobs.back()->getResetValue = linkReset;
 
     external.setGreyStyle (true);
     external.setTooltip ("Detect on the side-chain input (ducking, pumping from another track)");
     listen.setGreyStyle (true);
-    listen.setTooltip ("Hear what the detector hears (the side chain after its filter)");
+    listen.setTooltip ("Hear what the detector hears (the side chain after its filter). Click to switch it, or press and hold.");
     addAndMakeVisible (external);
     addAndMakeVisible (listen);
 }

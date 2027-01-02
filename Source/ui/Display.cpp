@@ -19,6 +19,15 @@ namespace
         if (begin) p.param (id).beginChangeGesture(); else p.param (id).endChangeGesture();
     }
 
+    /** A step of the undo history begins, after what was typed and turned before it. gesture::nameStep ends it. */
+    void newStep (StCompProcessor& p)
+    {
+        st::WheelTurn::endAny();
+        st::ValueEntry::closeAny();
+        p.undoManager.takeValues();
+        p.undoManager.beginNewTransaction();
+    }
+
     float raw (const StCompProcessor& p, const juce::String& id) { return p.apvts.getRawParameterValue (id)->load(); }
 
     /** Warm white a little lighter: lines and names on the dark display. */
@@ -58,37 +67,54 @@ namespace
     constexpr float chipX = 17.6f, chipY = 24.2f, chipHeight = 24.0f;
 }
 
-LevelDisplay::LevelDisplay (StCompProcessor& p) : proc (p), reader (p.getEngine().history, 4096, 260.0f)
+LevelDisplay::LevelDisplay (StCompProcessor& p) : proc (p), slot (p.getSelectedSlot())
 {
+    listenToHistory();
     setTooltip ("Level history: input (soft body), output (line) and gain reduction (purple; upward gain in blue). Drag the threshold line; on its handle, double-click to type a value, "
 #if JUCE_MAC
                 "Cmd-click to reset.");
 #else
                 "Ctrl-click to reset.");
 #endif
-    shownThreshold = raw (proc, ids::threshold);
-    upward = proc.isUpward();
+    shownThreshold = raw (proc, id (ids::threshold));
+    upward = proc.isUpward (slot);
+}
+
+void LevelDisplay::setSlot (int newSlot)
+{
+    slot = newSlot;
+    hoverLine = hoverChip = false;
+}
+
+/** All the histories are written in step: going to another one changes the levels, not the place in time. */
+void LevelDisplay::listenToHistory()
+{
+    const auto* now = &proc.getHistory (slot);
+    if (now == heard) return;
+    heard = now;
+    reader = std::make_unique<st::HistoryReader> (*now, 4096, 260.0f);      // (the old one goes after that: the raster tells them by their address)
 }
 
 void LevelDisplay::tick (double dt)
 {
-    reader.update();
-    scroll.update (dt, reader.end(), reader.getFrameRate());
+    listenToHistory();
+    reader->update();
+    scroll.update (dt, reader->end(), reader->getFrameRate());
 
     lineLit.setTarget (hoverLine || dragging ? 1.0f : 0.0f);
     chipLit.setTarget (hoverChip ? 1.0f : 0.0f);
     bool line = lineLit.tick (dt, 18.0f), top = chipLit.tick (dt, 18.0f);
 
-    const float threshold = raw (proc, ids::threshold);
-    const int styleNow = (int) proc.getStyle();
+    const float threshold = raw (proc, id (ids::threshold));
+    const int styleNow = proc.getStyle (slot);
     line |= ! juce::exactlyEqual (threshold, shownThreshold);
-    top |= styleNow != shownStyle;
+    top |= styleNow != shownStyle || slotInChip() != chipSlot;
 
     // One area for everything: several small ones cost more to paint than the one around them.
     auto changed = line ? thresholdArea() : juce::Rectangle<int>();
     shownThreshold = threshold;
     shownStyle = styleNow;
-    upward = proc.isUpward();
+    upward = proc.isUpward (slot);
     if (line) changed = changed.getUnion (thresholdArea());
     if (top) changed = changed.getUnion (getLocalBounds().withHeight ((int) std::ceil (chipY + chipHeight) + 2).withWidth ((int) liveX));
     if (updateRaster())      // (a history without levels scrolls, but nothing is seen of that)
@@ -113,7 +139,7 @@ float LevelDisplay::dbToY (float db) const
     return plotTop + plotHeight * juce::jlimit (0.0f, 1.0f, -db / rangeDb);
 }
 
-juce::Rectangle<float> LevelDisplay::handleBounds() const { return handleAt (raw (proc, ids::threshold)); }
+juce::Rectangle<float> LevelDisplay::handleBounds() const { return handleAt (raw (proc, id (ids::threshold))); }
 
 juce::Rectangle<float> LevelDisplay::handleAt (float db) const
 {
@@ -123,7 +149,7 @@ juce::Rectangle<float> LevelDisplay::handleAt (float db) const
 bool LevelDisplay::overThreshold (juce::Point<float> p) const
 {
     if (overHandle (p)) return true;
-    return getPlot().expanded (0.0f, 5.0f).contains (p) && std::abs (p.y - dbToY (raw (proc, ids::threshold))) < 5.0f && ! chip.expanded (4.0f).contains (p);
+    return getPlot().expanded (0.0f, 5.0f).contains (p) && std::abs (p.y - dbToY (raw (proc, id (ids::threshold)))) < 5.0f && ! chip.expanded (4.0f).contains (p);
 }
 
 bool LevelDisplay::updateRaster()
@@ -145,7 +171,7 @@ bool LevelDisplay::updateRaster()
     l.gridStepDb = gridStep();
     l.rangeDb = rangeDb;
     l.gain = upward ? style::upColour() : style::grColour();
-    return raster.set (reader, scroll.getPosition(), juce::jmax (0.05, (double) seconds * reader.getFrameRate() / (double) liveX), l);
+    return raster.set (*reader, scroll.getPosition(), juce::jmax (0.05, (double) seconds * reader->getFrameRate() / (double) liveX), l);
 }
 
 void LevelDisplay::paintScene (juce::Graphics& g)
@@ -168,7 +194,7 @@ void LevelDisplay::paint (juce::Graphics& g)
 
     layoutChip();
     if (const auto area = chip.expanded (1.0f).getSmallestIntegerContainer(); clip.intersects (area))
-        stillChip.draw (g, *this, area, { (float) chipStyle, chipLit.current }, [this] (juce::Graphics& p) { paintChip (p); });
+        stillChip.draw (g, *this, area, { (float) chipStyle, (float) chipSlot, chipLit.current }, [this] (juce::Graphics& p) { paintChip (p); });
 }
 
 /** The dB scale beside the live edge. */
@@ -222,34 +248,42 @@ namespace
     juce::Font chipAboutFont() { return st::fonts::medium (12.6f); }
 }
 
-/** The chip is as wide as the style's name and character. */
+/** The chip is as wide as the style's name and character, and the compressor's number before them. */
 void LevelDisplay::layoutChip()
 {
-    const int styleNow = (int) proc.getStyle();
-    if (styleNow == chipStyle) return;
+    const int styleNow = proc.getStyle (slot);
+    if (styleNow == chipStyle && slotInChip() == chipSlot) return;
     chipStyle = styleNow;
-    const auto& info = getStyleInfo (proc.getStyle());
+    chipSlot = slotInChip();
+    const auto& info = getStyleInfo (styleNow);
+    chipSlotWidth = chipSlot < 0 ? 0.0f : st::fonts::stringWidth (chipAboutFont(), slotName (chipSlot)) + 9.0f;
     chipNameWidth = st::fonts::stringWidth (chipNameFont(), info.name);
     chipAboutWidth = st::fonts::stringWidth (chipAboutFont(), info.character);
-    chip = { chipX, chipY, chipPad + chipNameWidth + 6.0f + chipArrow + 8.4f + chipAboutWidth + chipPad, chipHeight };
+    chip = { chipX, chipY, chipPad + chipSlotWidth + chipNameWidth + 6.0f + chipArrow + 8.4f + chipAboutWidth + chipPad, chipHeight };
 }
 
 void LevelDisplay::paintChip (juce::Graphics& g)
 {
     const auto& t = st::Theme::get();
-    const auto& info = getStyleInfo (proc.getStyle());
+    const auto& info = getStyleInfo (chipStyle);
     const juce::String name (info.name), about (info.character);
     constexpr float pad = chipPad, arrow = chipArrow;
-    const float nameW = chipNameWidth, aboutW = chipAboutWidth;
-    const float arrowX = chipX + pad + nameW + 6.0f, aboutX = arrowX + arrow + 8.4f;
+    const float nameX = chipX + pad + chipSlotWidth, nameW = chipNameWidth, aboutW = chipAboutWidth;
+    const float arrowX = nameX + nameW + 6.0f, aboutX = arrowX + arrow + 8.4f;
 
     g.setColour (t.bg1.withAlpha (0.86f + 0.08f * chipLit));
     g.fillRoundedRectangle (chip, 8.0f);
     g.setColour (juce::Colours::white.withAlpha (0.09f).interpolatedWith (t.accent.withAlpha (0.5f), chipLit));
     g.drawRoundedRectangle (chip.reduced (0.4f), 7.6f, 0.8f);
+    if (chipSlot >= 0)
+    {
+        g.setFont (chipAboutFont());
+        g.setColour (t.silkInkQuiet);
+        g.drawText (slotName (chipSlot), chip.withX (chipX + pad).withWidth (chipSlotWidth), juce::Justification::centredLeft, false);
+    }
     g.setFont (chipNameFont());
     g.setColour (accentInk (0.2f));
-    g.drawText (name, chip.withX (chipX + pad).withWidth (nameW + 4.0f), juce::Justification::centredLeft, false);
+    g.drawText (name, chip.withX (nameX).withWidth (nameW + 4.0f), juce::Justification::centredLeft, false);
     st::paint::menuArrow (g, { arrowX + arrow * 0.5f, chip.getCentreY() }, accentInk (0.2f), arrow);
     g.setFont (chipAboutFont());
     g.setColour (t.silkInkQuiet);
@@ -258,11 +292,11 @@ void LevelDisplay::paintChip (juce::Graphics& g)
 
 void LevelDisplay::showStyleMenu()
 {
-    auto m = buildStyleMenu (proc.getStyle());
-    st::showMenu (m, this, [this] (int id)
+    auto m = buildStyleMenu (proc.getStyle (slot));
+    st::showMenu (m, this, [this, of = slot] (int item)
     {
-        if (id <= 0) return;
-        proc.setStyle (0, id - 1);
+        if (item <= 0) return;
+        proc.setStyle (of, item - 1);
         repaint();
     });
 }
@@ -287,32 +321,29 @@ void LevelDisplay::mouseDown (const juce::MouseEvent& e)
     if (overHandle (e.position) && (e.mods.isCommandDown() || e.mods.isAltDown()))
     {
         // the knobs' reset
-        auto& p = proc.param (ids::threshold);
-        proc.undoManager.beginNewTransaction ("Threshold");
-        gesture (proc, ids::threshold, true);
-        p.setValueNotifyingHost (p.getDefaultValue());
-        gesture (proc, ids::threshold, false);
+        auto& p = proc.param (id (ids::threshold));
+        proc.change (p.paramID, p.convertFrom0to1 (p.getDefaultValue()));
         return;
     }
+    newStep (proc);
     dragging = true;
-    dragStartDb = raw (proc, ids::threshold);
-    dragStartY = e.position.y;
-    proc.undoManager.beginNewTransaction ("Threshold");
-    gesture (proc, ids::threshold, true);
+    dragStartDb = raw (proc, id (ids::threshold));
+    trail.begin (e);
+    gesture (proc, id (ids::threshold), true);
 }
 
 void LevelDisplay::mouseDrag (const juce::MouseEvent& e)
 {
     if (! dragging) return;
-    const float dbPerPx = rangeDb / getPlot().getHeight() * (e.mods.isShiftDown() ? 0.2f : 1.0f);
-    setParam (proc, ids::threshold, juce::jlimit (limits::thresholdMin, limits::thresholdMax, dragStartDb - (e.position.y - dragStartY) * dbPerPx));
+    setParam (proc, id (ids::threshold), juce::jlimit (limits::thresholdMin, limits::thresholdMax, dragStartDb - trail.move (e).y * rangeDb / getPlot().getHeight()));
 }
 
 void LevelDisplay::mouseUp (const juce::MouseEvent&)
 {
     if (! dragging) return;
     dragging = false;
-    gesture (proc, ids::threshold, false);
+    gesture (proc, id (ids::threshold), false);
+    st::gesture::nameStep (proc.param (id (ids::threshold)), &proc.undoManager);
 }
 
 void LevelDisplay::mouseDoubleClick (const juce::MouseEvent& e)
@@ -323,37 +354,62 @@ void LevelDisplay::mouseDoubleClick (const juce::MouseEvent& e)
 
 void LevelDisplay::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    if (! overThreshold (e.position)) return;
-    gesture (proc, ids::threshold, true);
-    setParam (proc, ids::threshold, juce::jlimit (limits::thresholdMin, limits::thresholdMax, raw (proc, ids::threshold) + (w.deltaY > 0 ? 0.5f : -0.5f)));
-    gesture (proc, ids::threshold, false);
+    if (! dragging && overThreshold (e.position)) wheel.turn (proc.param (id (ids::threshold)), &proc.undoManager, e, w);
 }
 
 //==============================================================================
-KneeView::KneeView (StCompProcessor& p) : proc (p), live (p.getEngine().history)
+KneeView::KneeView (StCompProcessor& p, int s) : proc (p), slot (s), live (p.getEngine().getSlot (s).history)
 {
-    setTooltip ("Transfer curve of the running style; the dot is what the detector hears now. Drag sideways for threshold, up / down for ratio.");
-    setMouseCursor (juce::MouseCursor::CrosshairCursor);
+    updateHelp();
+}
+
+void KneeView::updateHelp()
+{
+    const juce::String menu = alone ? "" : " Right-click to copy, move, reset or remove it.";
+    setTooltip (overPower ? "Bypasses this compressor, to hear what it does"
+                : isLarge() ? "Transfer curve of the running style; the dot is what the detector hears now. Drag sideways for threshold, up / down for ratio." + menu
+                            : slotName (slot) + ": " + getStyleInfo (proc.getStyle (slot)).name + ". Click to show its controls." + menu);
+    setMouseCursor (overPower || ! isLarge() ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::CrosshairCursor);
 }
 
 juce::Rectangle<float> KneeView::plotArea() const
 {
-    return getLocalBounds().toFloat().withTrimmedTop (32.0f).withTrimmedBottom (13.0f).reduced (12.8f, 0.0f);
+    return getLocalBounds().toFloat().withTrimmedTop (between (26.0f, 32.0f)).withTrimmedBottom (between (14.0f, 13.0f)).reduced (between (9.0f, 12.8f), 0.0f);
+}
+
+juce::Rectangle<float> KneeView::getPowerBounds() const
+{
+    return alone ? juce::Rectangle<float>() : juce::Rectangle<float> (between (10.0f, 11.0f), between (10.0f, 11.0f)).withCentre ({ between (14.0f, 18.0f), 0.5f * headHeight() });
+}
+
+juce::Rectangle<float> KneeView::barArea() const
+{
+    const auto r = getLocalBounds().toFloat();
+    return { 9.0f, r.getBottom() - 8.6f, r.getWidth() - 18.0f, 2.6f };
 }
 
 void KneeView::tick (double dt)
 {
-    const auto s = proc.getCompSettings();
+    const auto s = proc.getCompSettings (slot);
+    const bool silenced = ! alone && proc.isSlotBypassed (slot);
     auto differs = [] (float a, float b) { return std::abs (a - b) > 1.0e-4f; };
     const bool changed = s.style != last.style || differs (s.thresholdDb, last.thresholdDb) || differs (s.ratio, last.ratio)
-                         || differs (s.kneeDb, last.kneeDb) || differs (s.rangeDb, last.rangeDb);
-    if (changed) { last = s; curve.clear(); }
-    live.update (dt, 0.25f);
-    liveDb = live.detDb;
+                         || differs (s.kneeDb, last.kneeDb) || differs (s.rangeDb, last.rangeDb) || silenced != bypassed;
+    if (changed)
+    {
+        last = s;
+        bypassed = silenced;
+        curve.clear();
+        updateHelp();
+    }
+    live.update (dt, isLarge() ? 0.25f : 0.12f);
+    liveDb = silenced || ! isLarge() ? -120.0f : live.detDb;
     lit.setTarget (hover || dragging ? 1.0f : 0.0f);
     const bool easing = lit.tick (dt, 18.0f);
-    const bool moved = dot().getDistanceFrom (shownDot) > 0.04f;
-    if (changed || moved || easing) repaint();
+    if (changed || easing || dot().getDistanceFrom (shownDot) > 0.04f) repaint();
+    // of a small one only the bar moves, in steps of a quarter px
+    const float change = isLarge() ? 0.0f : std::round (barArea().getWidth() * 4.0f * juce::jlimit (-1.0f, 1.0f, live.grDb / 24.0f)) * 0.25f;
+    if (! juce::exactlyEqual (std::exchange (shownChange, change), change)) repaint (barArea().expanded (1.0f).getSmallestIntegerContainer());
 }
 
 /** Where the detector is on the curve; far outside while it hears nothing the plot reaches down to. */
@@ -380,18 +436,24 @@ void KneeView::rebuild (juce::Rectangle<float> a)
 
 void KneeView::paint (juce::Graphics& g)
 {
-    still.draw (g, *this, getLocalBounds(), { last, lit.current }, [this] (juce::Graphics& p) { paintStill (p); });
+    still.draw (g, *this, getLocalBounds(), { last, { lit.current, grown }, alone, bypassed, overPower }, [this] (juce::Graphics& p) { paintStill (p); });
 
+    const auto& t = st::Theme::get();
+    if (const float length = std::abs (shownChange); ! isLarge() && length >= 0.5f)
+    {
+        const auto bar = barArea();
+        g.setColour (style::gainColour (shownChange));
+        g.fillRoundedRectangle (shownChange > 0.0f ? bar.withWidth (length) : bar.withLeft (bar.getRight() - length), juce::jmin (1.3f, 0.5f * length));
+    }
     shownDot = dot();
     if (liveDb <= lo) return;
-    const auto& t = st::Theme::get();
     g.setColour (t.accent.withAlpha (0.22f));
     g.fillEllipse (juce::Rectangle<float> (12.8f, 12.8f).withCentre (shownDot));
     g.setColour (t.accent);
     g.fillEllipse (juce::Rectangle<float> (5.8f, 5.8f).withCentre (shownDot));
 }
 
-/** All but the dot, which touches neither the frame nor the text. */
+/** All but the dot and the bar, which touch neither the frame nor the text. */
 void KneeView::paintStill (juce::Graphics& g)
 {
     const auto& t = st::Theme::get();
@@ -399,65 +461,99 @@ void KneeView::paintStill (juce::Graphics& g)
     if (lit > 0.01f)
     {
         g.setColour (t.accent.withAlpha (0.4f * lit));
-        g.drawRoundedRectangle (r.reduced (0.5f), 12.3f, 1.0f);
+        g.drawRoundedRectangle (r.reduced (0.5f), getCorner() - 0.5f, 1.0f);
     }
+    const float there = bypassed ? 0.42f : 1.0f;
 
     const auto a = plotArea();
-    g.setColour (juce::Colours::white.withAlpha (0.05f));
-    for (int i = 1; i < 4; ++i)
-    {
-        g.fillRect (juce::Rectangle<float> (a.getX() + a.getWidth() * (float) i * 0.25f - 0.4f, a.getY(), 0.8f, a.getHeight()));
-        g.fillRect (juce::Rectangle<float> (a.getX(), a.getY() + a.getHeight() * (float) i * 0.25f - 0.4f, a.getWidth(), 0.8f));
-    }
+    g.setColour (juce::Colours::white.withAlpha (0.05f * grown));
+    if (grown > 0.01f)
+        for (int i = 1; i < 4; ++i)
+        {
+            g.fillRect (juce::Rectangle<float> (a.getX() + a.getWidth() * (float) i * 0.25f - 0.4f, a.getY(), 0.8f, a.getHeight()));
+            g.fillRect (juce::Rectangle<float> (a.getX(), a.getY() + a.getHeight() * (float) i * 0.25f - 0.4f, a.getWidth(), 0.8f));
+        }
     g.setColour (juce::Colours::white.withAlpha (0.16f));
     g.drawLine (a.getX(), a.getBottom(), a.getRight(), a.getY(), 0.8f);
 
     if (curve.isEmpty()) rebuild (a);
     const float tx = juce::jmap (juce::jlimit (lo, hi, last.thresholdDb), lo, hi, a.getX(), a.getRight());
-    st::paint::fadedLine (g, { tx, a.getY() }, { tx, a.getBottom() }, t.accent.withAlpha (0.5f + 0.3f * lit), 1.0f, 0.08f);
+    st::paint::fadedLine (g, { tx, a.getY() }, { tx, a.getBottom() }, t.accent.withAlpha ((0.5f + 0.3f * lit) * there), 1.0f, 0.08f);
 
     g.saveState();
     g.reduceClipRegion (a.expanded (2.0f).toNearestInt());
-    g.setColour (t.curve);
-    g.strokePath (curve, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setColour (t.curve.withMultipliedAlpha (there));
+    g.strokePath (curve, juce::PathStrokeType (between (1.4f, 1.6f), juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     g.restoreState();
 
-    const auto head = r.withHeight (33.0f).reduced (12.8f, 0.0f);
-    g.setFont (st::fonts::semibold (12.4f));
-    g.setColour (t.silkInk);
-    g.drawText ("Knee", head, juce::Justification::centredLeft, false);
-    g.setColour (t.text);
+    if (grown < 1.0f)
+    {
+        g.setColour (juce::Colours::black.withAlpha (0.4f * (1.0f - grown)));
+        g.fillRoundedRectangle (barArea(), 1.3f);
+    }
+
+    auto head = r.withHeight (headHeight()).reduced (between (9.0f, 12.8f), 0.0f);
+    g.setFont (st::fonts::semibold (between (11.2f, 12.4f)));
+    g.setColour (t.text.withMultipliedAlpha (there));
     g.drawText (st::params::formatRatio (last.ratio), head, juce::Justification::centredRight, false);
+    if (! alone)
+    {
+        const auto power = getPowerBounds();
+        st::icons::draw (g, st::icons::Icon::power, power, bypassed ? t.textFaint.interpolatedWith (t.text, overPower ? 0.5f : 0.0f) : t.accent.interpolatedWith (juce::Colours::white, overPower ? 0.5f : 0.0f), 1.3f);
+        head.setLeft (power.getRight() + 5.0f);
+    }
+    g.setColour (t.silkInk.withMultipliedAlpha (there));
+    g.drawText (alone ? juce::String ("Knee") : isLarge() ? slotName (slot) : juce::String (slot + 1), head, juce::Justification::centredLeft, false);
 }
 
-void KneeView::mouseDown (const juce::MouseEvent&)
+void KneeView::mouseMove (const juce::MouseEvent& e)
 {
+    const bool power = getPowerBounds().expanded (7.0f).contains (e.position) && ! alone;
+    if (power == overPower) return;
+    overPower = power;
+    updateHelp();
+    repaint();
+}
+
+void KneeView::mouseDown (const juce::MouseEvent& e)
+{
+    st::ValueEntry::closeAny();
+    if (e.mods.isPopupMenu()) { if (onMenu) onMenu(); return; }
+    mouseMove (e);
+    if (overPower) { proc.change (slotBypassId (slot), proc.isSlotBypassed (slot) ? 0.0f : 1.0f); return; }
+    if (! isLarge()) { if (onSelect) onSelect(); return; }
+    newStep (proc);
     dragging = true;
-    startThreshold = raw (proc, ids::threshold);
-    startRatioNorm = proc.param (ids::ratio).getValue();
-    proc.undoManager.beginNewTransaction ("Knee display");
-    gesture (proc, ids::threshold, true);
-    gesture (proc, ids::ratio, true);
+    threshold = proc.param (slotId (slot, ids::threshold)).getValue();
+    ratio = proc.param (slotId (slot, ids::ratio)).getValue();
+    trail.begin (e);
+    trailSoFar = {};
+    pointer.begin (*this, e);
+    gesture (proc, slotId (slot, ids::threshold), true);
+    gesture (proc, slotId (slot, ids::ratio), true);
 }
 
 void KneeView::mouseDrag (const juce::MouseEvent& e)
 {
     if (! dragging) return;
-    const float fine = e.mods.isShiftDown() ? 0.2f : 1.0f;
-    const auto d = e.getOffsetFromDragStart().toFloat();
-    const float dbPerPx = (hi - lo) / plotArea().getWidth() * fine;
-    setParam (proc, ids::threshold, juce::jlimit (limits::thresholdMin, limits::thresholdMax, startThreshold + d.x * dbPerPx));
-    auto& ratio = proc.param (ids::ratio);
-    ratio.setValueNotifyingHost (juce::jlimit (0.0f, 1.0f, startRatioNorm - d.y * 0.006f * fine));
+    auto& th = proc.param (slotId (slot, ids::threshold));
+    auto& ra = proc.param (slotId (slot, ids::ratio));
+    const auto now = trail.move (e), by = now - std::exchange (trailSoFar, now);
+    threshold = juce::jlimit (0.0f, 1.0f, threshold + by.x / st::feel::pixelsFor (th));
+    ratio = juce::jlimit (0.0f, 1.0f, ratio - by.y / st::feel::pixelsFor (ra));
+    th.setValueNotifyingHost (threshold);
+    ra.setValueNotifyingHost (ratio);
     repaint();
 }
 
-void KneeView::mouseUp (const juce::MouseEvent&)
+void KneeView::mouseUp (const juce::MouseEvent& e)
 {
     if (! dragging) return;
     dragging = false;
-    gesture (proc, ids::threshold, false);
-    gesture (proc, ids::ratio, false);
+    gesture (proc, slotId (slot, ids::threshold), false);
+    gesture (proc, slotId (slot, ids::ratio), false);
+    st::gesture::nameStep (proc.param (slotId (slot, std::abs (trailSoFar.x) > std::abs (trailSoFar.y) ? ids::threshold : ids::ratio)), &proc.undoManager);
+    pointer.end (e);
     repaint();
 }
 
@@ -519,7 +615,7 @@ MeterView::Shown MeterView::visible() const
     s.gr = change (gr);
     s.grHold = change (grHold);
     s.text = { number (inHold), number (grHold), number (outHold) };
-    s.upward = proc.isUpward();
+    s.upward = proc.getNumSlotsOn() == 1 && proc.isUpward();
     return s;
 }
 
@@ -611,11 +707,22 @@ namespace
         return o;
     }
     constexpr float eqLo = -36.0f, eqHi = 24.0f;
+    juce::Font labelFont() { return st::fonts::semibold (11.5f); }
 }
 
-SidechainDisplay::SidechainDisplay (StCompProcessor& p) : proc (p), analyzer (p.sidechainAnalyzer, sidechainSpectrum())
+SidechainDisplay::SidechainDisplay (StCompProcessor& p, int s) : proc (p), slot (s), analyzer (p.sidechainAnalyzer, sidechainSpectrum())
 {
-    setTooltip ("What the detector hears, and the side-chain filter. Drag the handles; wheel on the bell changes its width; double-click turns a handle off.");
+#if JUCE_MAC
+    const juce::String alt ("Option");
+#else
+    const juce::String alt ("Alt");
+#endif
+    setTooltip ("What the detector hears, and the side-chain filter. Drag the handles, with " + alt + " to hear it while you do; wheel on the bell changes its width; double-click turns a handle off.");
+}
+
+bool SidechainDisplay::isOn (int which) const
+{
+    return which == 0 ? SidechainEq::lowCutOn (last) : which == 1 ? SidechainEq::bellOn (last) : SidechainEq::highCutOn (last);
 }
 
 juce::Rectangle<float> SidechainDisplay::plot() const
@@ -649,7 +756,7 @@ float SidechainDisplay::yToEqDb (float y) const
 
 juce::Rectangle<float> SidechainDisplay::handle (int which) const
 {
-    const auto s = proc.getSidechainSettings();
+    const auto s = proc.getSidechainSettings (slot);
     const juce::Rectangle<float> pill (34.0f, 14.0f);
     switch (which)
     {
@@ -663,6 +770,7 @@ int SidechainDisplay::handleAt (juce::Point<float> p) const
 {
     for (int i : { 1, 0, 2 })
         if (handle (i).expanded (5.0f).contains (p)) return i;
+    if (hover >= 0 && label (hover).area.expanded (4.0f).contains (p)) return hover;      // its value stays while the pointer is on that
     return -1;
 }
 
@@ -670,8 +778,11 @@ void SidechainDisplay::tick (double dt)
 {
     bool changed = analyzer.update (dt);
     if (changed) spectrumScale = 0.0f;
-    const auto s = proc.getSidechainSettings();
+    const auto s = proc.getSidechainSettings (slot);
     if (std::memcmp (&s, &last, sizeof (s)) != 0) { last = s; response.clear(); changed = true; }
+    const bool listens = raw (proc, id (ids::scListen)) > 0.5f, nothing = raw (proc, id (ids::scExternal)) > 0.5f && ! proc.hasSidechainInput();
+    changed |= listens != std::exchange (listening, listens);
+    changed |= nothing != std::exchange (noKey, nothing);
     if (changed) repaint();
 }
 
@@ -796,76 +907,131 @@ void SidechainDisplay::paint (juce::Graphics& g)
     g.setOpacity (1.0f);
     g.drawImage (over, getLocalBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
 
-    stillHandles.draw (g, *this, getLocalBounds(), { last, hover, dragging }, [this] (juce::Graphics& p) { paintHandles (p); });
+    stillHandles.draw (g, *this, getLocalBounds(), { last, hover, dragging, listening, overListen, noKey }, [this] (juce::Graphics& p) { paintHandles (p); });
+}
+
+/** The value of a handle, with headphones to press at its end. */
+SidechainDisplay::Label SidechainDisplay::label (int which) const
+{
+    const auto r = plot(), hb = handle (which);
+    const bool on = isOn (which);
+    Label l;
+    if (which == 0) l.text << "Low cut  " << (on ? st::params::formatHz (last.lowCutHz) : juce::String ("Off"));
+    if (which == 1) l.text << "Bell  " << st::params::formatHz (last.bellHz) << "  " << st::params::formatDb (last.bellGainDb) << "  Q " << juce::String (last.bellQ, 2);
+    if (which == 2) l.text << "High cut  " << (on ? st::params::formatHz (last.highCutHz) : juce::String ("Off"));
+    constexpr float room = 22.0f;                   // for the headphones
+    const float w = st::fonts::stringWidth (labelFont(), l.text) + 12.0f + room;
+    l.area = juce::Rectangle<float> (w, 22.0f).withCentre ({ hb.getCentreX(), hb.getY() - 16.0f });
+    if (l.area.getY() < r.getY() + 2.0f) l.area.setY (hb.getBottom() + 5.0f);   // no room above: below the handle
+    l.area.setX (juce::jlimit (r.getX() + 2.0f, r.getRight() - w - 2.0f, l.area.getX()));
+    l.listen = l.area.withLeft (l.area.getRight() - room - 2.0f);
+    return l;
 }
 
 /** The handles, and the value of the one that is hovered or dragged. */
 void SidechainDisplay::paintHandles (juce::Graphics& g)
 {
     const auto& t = st::Theme::get();
-    const auto r = plot();
-    const char* names[] = { "Low cut", "Bell", "High cut" };
     for (int i = 0; i < 3; ++i)
     {
-        const auto hb = handle (i);
-        const bool on = i == 0 ? SidechainEq::lowCutOn (last) : (i == 1 ? SidechainEq::bellOn (last) : SidechainEq::highCutOn (last));
         const bool active = hover == i || dragging == i;
-        paintPill (g, hb, active ? 1.0f : 0.0f, on || active ? 1.0f : 0.5f);
+        paintPill (g, handle (i), active ? 1.0f : 0.0f, isOn (i) || active ? 1.0f : 0.5f);
         if (! active) continue;
-        juce::String text = names[i];
-        if (i == 0) text << "  " << (on ? st::params::formatHz (last.lowCutHz) : juce::String ("Off"));
-        if (i == 2) text << "  " << (on ? st::params::formatHz (last.highCutHz) : juce::String ("Off"));
-        if (i == 1) text << "  " << st::params::formatHz (last.bellHz) << "  " << st::params::formatDb (last.bellGainDb) << "  Q " << juce::String (last.bellQ, 2);
-        g.setFont (st::fonts::semibold (11.5f));
-        const float w = st::fonts::stringWidth (g.getCurrentFont(), text) + 16.0f;
-        auto lr = juce::Rectangle<float> (w, 20.0f).withCentre ({ hb.getCentreX(), hb.getY() - 15.0f });
-        if (lr.getY() < r.getY() + 2.0f) lr.setY (hb.getBottom() + 5.0f);   // no room above: below the handle
-        lr.setX (juce::jlimit (r.getX() + 2.0f, r.getRight() - w - 2.0f, lr.getX()));
+        const auto l = label (i);
         g.setColour (t.bg1.withAlpha (0.92f));
-        g.fillRoundedRectangle (lr, 6.0f);
+        g.fillRoundedRectangle (l.area, 6.0f);
         g.setColour (juce::Colours::white.withAlpha (0.12f));
-        g.drawRoundedRectangle (lr.reduced (0.4f), 5.6f, 0.8f);
+        g.drawRoundedRectangle (l.area.reduced (0.4f), 5.6f, 0.8f);
+        g.setFont (labelFont());
         g.setColour (t.text);
-        g.drawText (text, lr, juce::Justification::centred, false);
+        g.drawText (l.text, l.area.withTrimmedLeft (8.0f), juce::Justification::centredLeft, false);
+        st::icons::draw (g, st::icons::Icon::headphones, juce::Rectangle<float> (13.0f, 13.0f).withCentre (l.listen.getCentre().translated (-0.5f, 0.0f)),
+                         listening ? t.accent : overListen ? t.text : t.textDim, 1.4f);
+    }
+    if (noKey)
+    {
+        // External, and nothing comes in: say why it doesn't do what was expected
+        g.setFont (labelFont());
+        g.setColour (t.accent);
+        g.drawText ("Nothing comes in at the side-chain input: pick a source for it in your DAW. Until then it hears its own input.",
+                    plot().reduced (12.0f, 6.0f).removeFromBottom (16.0f), juce::Justification::centred, true);
     }
 }
 
 void SidechainDisplay::mouseMove (const juce::MouseEvent& e)
 {
     const int h = handleAt (e.position);
-    if (h != hover) { hover = h; repaint(); }
-    setMouseCursor (h == 1 ? juce::MouseCursor::DraggingHandCursor : (h >= 0 ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor));
+    const bool phones = h >= 0 && h == hover && label (h).listen.contains (e.position);
+    if (h != hover || phones != overListen) { hover = h; overListen = phones; repaint(); }
+    setMouseCursor (phones ? juce::MouseCursor::PointingHandCursor
+                           : h == 1 ? juce::MouseCursor::DraggingHandCursor : (h >= 0 ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor));
+}
+
+void SidechainDisplay::listen (bool on)
+{
+    if (on) proc.stopListening (slot);
+    setParam (proc, id (ids::scListen), on ? 1.0f : 0.0f);
 }
 
 void SidechainDisplay::mouseDown (const juce::MouseEvent& e)
 {
-    dragging = handleAt (e.position);
-    if (dragging < 0) return;
-    proc.undoManager.beginNewTransaction ("Side-chain filter");
-    if (dragging == 0) gesture (proc, ids::scLowCut, true);
-    if (dragging == 2) gesture (proc, ids::scHighCut, true);
-    if (dragging == 1) { gesture (proc, ids::scBellFreq, true); gesture (proc, ids::scBellGain, true); }
+    mouseMove (e);
+    const int h = handleAt (e.position);
+    if (h < 0) return;
+    newStep (proc);
+    wasListening = raw (proc, id (ids::scListen)) > 0.5f;
+    if (overListen)
+    {
+        // as the Delta switch: a click turns it on or off, held down it is on until released
+        pressedListen = true;
+        listenedAt = juce::Time::getMillisecondCounterHiRes();
+        gesture (proc, id (ids::scListen), true);
+        listen (true);
+        return;
+    }
+    dragging = h;
+    dragStart = handle (h).getCentre();
+    trail.begin (e);
+    holdsListen = e.mods.isAltDown() && ! wasListening;
+    if (holdsListen) { gesture (proc, id (ids::scListen), true); listen (true); }
+    if (dragging == 0) gesture (proc, id (ids::scLowCut), true);
+    if (dragging == 2) gesture (proc, id (ids::scHighCut), true);
+    if (dragging == 1) { gesture (proc, id (ids::scBellFreq), true); gesture (proc, id (ids::scBellGain), true); }
 }
 
 void SidechainDisplay::mouseDrag (const juce::MouseEvent& e)
 {
     if (dragging < 0) return;
-    const float hz = xToHz (e.position.x);
-    if (dragging == 0) setParam (proc, ids::scLowCut, juce::jlimit (20.0f, 2000.0f, hz));
-    if (dragging == 2) setParam (proc, ids::scHighCut, juce::jlimit (1000.0f, 20000.0f, hz));
+    const auto at = dragStart + trail.move (e);
+    const float hz = xToHz (at.x);
+    if (dragging == 0) setParam (proc, id (ids::scLowCut), juce::jlimit (20.0f, 2000.0f, hz));
+    if (dragging == 2) setParam (proc, id (ids::scHighCut), juce::jlimit (1000.0f, 20000.0f, hz));
     if (dragging == 1)
     {
-        setParam (proc, ids::scBellFreq, juce::jlimit (40.0f, 16000.0f, hz));
-        setParam (proc, ids::scBellGain, juce::jlimit (-24.0f, 24.0f, yToEqDb (e.position.y)));
+        setParam (proc, id (ids::scBellFreq), juce::jlimit (40.0f, 16000.0f, hz));
+        setParam (proc, id (ids::scBellGain), juce::jlimit (-24.0f, 24.0f, yToEqDb (at.y)));
     }
     repaint();
 }
 
-void SidechainDisplay::mouseUp (const juce::MouseEvent&)
+void SidechainDisplay::mouseUp (const juce::MouseEvent&) { letGo(); }
+
+void SidechainDisplay::letGo()
 {
-    if (dragging == 0) gesture (proc, ids::scLowCut, false);
-    if (dragging == 2) gesture (proc, ids::scHighCut, false);
-    if (dragging == 1) { gesture (proc, ids::scBellFreq, false); gesture (proc, ids::scBellGain, false); }
+    if (std::exchange (pressedListen, false))
+    {
+        listen (juce::Time::getMillisecondCounterHiRes() - listenedAt < 350.0 && ! wasListening);
+        gesture (proc, id (ids::scListen), false);
+        st::gesture::nameStep (proc.param (id (ids::scListen)), &proc.undoManager);
+        repaint();
+        return;
+    }
+    if (dragging < 0) return;
+    if (dragging == 0) gesture (proc, id (ids::scLowCut), false);
+    if (dragging == 2) gesture (proc, id (ids::scHighCut), false);
+    if (dragging == 1) { gesture (proc, id (ids::scBellFreq), false); gesture (proc, id (ids::scBellGain), false); }
+    if (std::exchange (holdsListen, false)) { listen (false); gesture (proc, id (ids::scListen), false); }
+    st::gesture::nameStep (proc.param (id (dragging == 0 ? ids::scLowCut : dragging == 1 ? ids::scBellFreq : ids::scHighCut)), &proc.undoManager);
     dragging = -1;
     repaint();
 }
@@ -873,21 +1039,13 @@ void SidechainDisplay::mouseUp (const juce::MouseEvent&)
 void SidechainDisplay::mouseDoubleClick (const juce::MouseEvent& e)
 {
     const int h = handleAt (e.position);
-    if (h < 0) return;
-    const juce::String id = h == 0 ? ids::scLowCut : (h == 1 ? ids::scBellGain : ids::scHighCut);
-    const float off = h == 0 ? 20.0f : (h == 1 ? 0.0f : 20000.0f);
-    gesture (proc, id, true);
-    setParam (proc, id, off);
-    gesture (proc, id, false);
+    if (h < 0 || label (h).listen.contains (e.position)) return;
+    proc.change (id (h == 0 ? ids::scLowCut : h == 1 ? ids::scBellGain : ids::scHighCut), h == 0 ? 20.0f : h == 1 ? 0.0f : 20000.0f);
 }
 
 void SidechainDisplay::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    if (handleAt (e.position) != 1) return;
-    const float q = raw (proc, ids::scBellQ) * std::exp (w.deltaY * 0.8f);
-    gesture (proc, ids::scBellQ, true);
-    setParam (proc, ids::scBellQ, juce::jlimit (0.2f, 8.0f, q));
-    gesture (proc, ids::scBellQ, false);
+    if (! isHeld() && handleAt (e.position) == 1) wheel.turn (proc.param (id (ids::scBellQ)), &proc.undoManager, e, w);
 }
 
 } // namespace stcomp
