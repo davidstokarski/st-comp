@@ -57,7 +57,7 @@ every style. The tests check this for every style.
 
 ## Controls
 
-- **Threshold** (also the dashed line in the display; drag it), **Ratio**, **Knee**, **Range**
+- **Threshold** (also the line in the display, which answers like a knob along its whole length), **Ratio**, **Knee**, **Range**
 - **Attack**, **Release** with **Auto** (programme-dependent), **Hold**, **Lookahead** (0 to 20 ms, adds latency). Release goes
   down to 0.1 ms: below 5 ms the same knob moves a second parameter, so automation from older versions means what it did.
 - **Character**: Clean, Tube, Diode, Tape, Transformer or Bright, with **Drive**. It runs after the compressor,
@@ -65,18 +65,21 @@ every style. The tests check this for every style.
   Tube grows even harmonics into the note, Tape gives way at loud highs first, Transformer works hardest on the lows.
 - **Mix** (parallel compression, latency aligned), **Output** with **Auto Gain**: it measures how loud the music is before and
   after, and keeps it there, typically within half a LU after three seconds. It goes by the last ten seconds or so, so it
-  doesn't pump, and follows a control that you turn at once. Sessions from older versions keep their estimate from the curve
-  until you switch it off and on. Right-click it to choose between the two.
+  doesn't pump. When you turn a control it works out at once what that will do, and measures the rest: after a large change, and in
+  a new instance, give it a few seconds before you compare. It begins on the quiet side: at an extreme setting (-40 dB, 10:1) the first
+  three seconds can be 3 to 4 LU too quiet. Sessions from older versions keep their estimate from the curve until you switch
+  it off and on. Right-click it to choose between the two.
 - **Side Chain** (button on the panel): side-chain level, a 24 dB/oct low cut, a bell, a 12 dB/oct high cut (drag
-  them on the side-chain spectrum), **External** side-chain input, **Listen** to what the detector hears, and **Link**. The button
+  them on the side-chain spectrum, double-click to type a frequency, Cmd-click to turn one off), **External** side-chain input, **Listen** to what the detector hears, and **Link**. The button
   says what is on (EQ, Ext, Listen). Drag a handle with Alt to listen while you move it, or use the headphones beside its value:
   hold them to listen, click them to keep listening. When External is on and nothing comes in, the display says so.
 - Footer: **Oversampling** (off, 2x, 4x or 8x for the colour stage), **Channels** (Stereo, Mid/Side, Mid, Side, Left or
   Right), level display **Range** and **Time**, **In** gain, **Out** gain, **Delta**, **Bypass**. Click Delta to switch it, or hold
-  it to listen for a moment.
+  it to listen for a moment. Presets and A/B leave Delta and Bypass as they are.
 - The knee display is a control too: drag sideways for threshold, up and down for ratio.
-- Gestures: double-click a knob or the threshold handle to type a value, Cmd-click (Ctrl-click on Windows) to reset,
-  Shift to drag finely. The wheel moves decibels in steps of 0.2 dB.
+- Gestures: double-click a knob, the threshold line or a side-chain handle to type a value, Cmd-click (Ctrl-click on Windows and
+  Linux) or Alt-click (Option on a Mac) to reset, right-click for the menu, Shift to drag finely. The wheel moves decibels in
+  steps of 0.2 dB; Oversampling ignores it, because that changes the latency.
 
 ![Side chain](docs/sidechain.png)
 
@@ -88,7 +91,8 @@ one. Each is a tile: the large one is selected, and the whole window shows its l
 - **Series**: one into the next, as the line above the tiles shows. Click the word in it to change to parallel. Lookahead and oversampling latencies add up.
 - **Parallel**: all hear the input, the output is their average. They stay aligned whatever their lookahead is.
 - Each can be bypassed with the power button on its tile. Right-click a tile to copy it to another, move it, reset or remove it.
-  Moving swaps two of them, the others stay where they are. The first one can be bypassed, but not removed.
+  Moving swaps two of them, the others stay where they are. The first one can be bypassed, but not removed. Which ones are
+  bypassed is part of a preset.
 - The bar in a small tile is its gain change; the meters at the right belong to all of them together.
 - Undo selects the compressor that it changes.
 - Input gain, Auto Gain, output gain (Out in the footer), channel mode, oversampling and bypass belong to all of them together.

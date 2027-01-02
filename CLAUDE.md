@@ -25,7 +25,8 @@ Plugin-specific notes:
   have instead (measured Auto Gain, Link 50%) is set in the constructor and in `prepareState`.
 - The rack: four places, `slotId (slot, base)` gives a compressor's parameter IDs (the first one has the released IDs). Removing
   one never renumbers the others. `setStyle`, `addSlot`, `removeSlot`, `resetSlot`, `copySlot` and `swapSlots` of
-  `StCompProcessor` are one undo step each; the selected place is in `uiState`.
+  `StCompProcessor` are one undo step each; the selected place is in `uiState`. A compressor's own bypass (`slotBypassId`) belongs to
+  presets; `bypass` and `delta` don't (`keepParameters`).
 - DSP: `Source/dsp/Compressor.*` runs any style: per stage detector -> `StageCurve::target` -> ballistics (attack,
   hold, release type) -> sum of the stages -> range. Feedback stages solve their output-detecting curve so their
   steady state equals `Compressor::staticGainDb` (what the knee display draws); tests check it for every style. Keep
@@ -38,7 +39,8 @@ Plugin-specific notes:
   The measured Auto Gain is `st::dsp::LoudnessMatch`; what it has learned goes with the session (`addToSession`), a render
   begins from it and doesn't change it, so renders repeat. `Engine::expectChange` foresees what a moved control does to the level,
   from the levels each detector has heard and how far its compressor gets along its curve with them (`LevelSpread::reachIn`); what
-  comes after the measurement (Delta, the output gain at the end, Bypass, Listen) is none of that. Oversampling changes re-prepare on the message thread
+  comes after the measurement (Delta, the output gain at the end, Bypass, Listen) is none of that. From nothing it is too quiet for
+  some seconds, because the first attack counts: leaving that out was tried, and drums came up to 11 LU too loud. Oversampling changes re-prepare on the message thread
   (`StCompProcessor::applyPendingChanges`); lookahead changes are allocation-free, the host latency is updated
   asynchronously.
 - The level history classes (`st::LevelHistory`, `st::HistoryReader`, `st::SmoothScroll`, `st::HistoryPaths`,
