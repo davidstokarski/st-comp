@@ -1,10 +1,10 @@
 # ST Comp
 
-A general-purpose compressor with thirteen styles, from a transparent digital Clean to FET, Opto, Vari-Mu, Diode and
+A general-purpose compressor with fourteen styles, from a transparent digital Clean to FET, Opto, Vari-Mu, Diode and
 **LA-76**, an optical leveller running into a FET peak stage. Every style shares the same controls, so you can switch
 between them with the settings in place and hear the difference. It has a full-window level display, a knee display
 you can drag, lookahead, hold, a side-chain filter with listen, mid/side and single-channel modes, and saturation
-after the compressor. It is part of the ST family, built on [st-shell](https://github.com/davidstokarski/st-shell):
+after the compressor. Up to four of them run in one instance, one after the other or side by side. It is part of the ST family, built on [st-shell](https://github.com/davidstokarski/st-shell):
 the same header, presets, A/B, undo, multiview and design language as [ST EQ](https://github.com/davidstokarski/st-eq),
 [ST Sat](https://github.com/davidstokarski/st-sat), [ST DC](https://github.com/davidstokarski/st-dc) and
 [ST Split](https://github.com/davidstokarski/st-split).
@@ -43,6 +43,7 @@ None of them is a separate code path. The circuit types named below only explain
 | **Punch** | Modern | True-RMS VCA with programme-dependent attack (bigger jumps are caught faster) and a constant-rate release in dB per second. | Kick, bass, anything that thumps |
 | **Pump** | Modern | Accelerating release: holds while compression is deep, snaps back near 0 dB, so the swell is audible. | Side-chain pumping, EDM, effect |
 | **Upward** | Modern | Raises what's below the threshold instead of lowering what's above. Ratio sets how much, Range how far. No gain below -80 dBFS, so silence stays silent. | Detail, tails, room |
+| **Channel VCA** | Vintage | Feed-forward VCA of a mixing desk's channel: soft knee, an attack that gets faster the further the level jumps, plain release, a trace of odd harmonics. | Vocals, drums, guitars |
 | **FET** | Vintage | Feedback FET: attack down to 20 µs, harmonics that grow with gain reduction. | Snare, vocals with bite, bass |
 | **FET All** | Vintage | The FET with every ratio engaged: over-compresses past the threshold, faster release, much more distortion. | Room mics, parallel smash |
 | **Opto** | Vintage | Optical feedback cell: wide soft knee, ratio rising with level, ~10 ms average attack, two-stage release whose tail lengthens the longer it has been compressing. | Vocals, bass, smooth levelling |
@@ -61,7 +62,9 @@ every style. The tests check this for every style.
 - **Character**: Clean, Tube, Diode, Tape, Transformer or Bright, with **Drive**. It runs after the compressor,
   oversampled, on top of the harmonics each style adds by itself. Tube, Diode, Tape and Transformer are analog models:
   Tube grows even harmonics into the note, Tape gives way at loud highs first, Transformer works hardest on the lows.
-- **Mix** (parallel compression, latency aligned), **Output** with **Auto Gain**
+- **Mix** (parallel compression, latency aligned), **Output** with **Auto Gain**: it measures how loud the music is before and
+  after, and keeps it there, typically within half a LU after three seconds. It goes by the last ten seconds or so, so it
+  doesn't pump, and follows a control that you turn at once. Sessions from older versions keep their estimate from the curve.
 - **Side Chain** (button on the panel): side-chain level, a 24 dB/oct low cut, a bell, a 12 dB/oct high cut (drag
   them on the side-chain spectrum), **External** side-chain input, **Listen** to what the detector hears, and **Link**.
 - Footer: **Oversampling** (off, 2x, 4x or 8x for the colour stage), **Channels** (Stereo, Mid/Side, Mid, Side, Left or
@@ -71,6 +74,16 @@ every style. The tests check this for every style.
   Shift to drag finely.
 
 ![Side chain](docs/sidechain.png)
+
+## The rack
+
+An instance holds up to four compressors, each with its own style, controls and side chain.
+
+- **Series**: one into the next. Lookahead and oversampling latencies add up.
+- **Parallel**: all hear the input, the output is their average. They stay aligned whatever their lookahead is.
+- Each can be bypassed by itself. Changing places swaps two of them, the others stay where they are.
+- Input gain, Auto Gain, rack output, channel mode, oversampling and bypass belong to all of them together.
+- **Delta** plays what the compressors take away, without Drive and make-up gain.
 
 ## Display
 
@@ -95,6 +108,7 @@ history with the threshold, a bypass switch, and Threshold, Ratio, Attack, Relea
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTCOMP_BUILD_TESTS=ON && cmake --build build
 ./build/tests/StCompPluginTests_artefacts/Release/StCompPluginTests                  # curves, timing, nulls, latency, side chain, stress, state
 ./build/tests/StCompPluginTests_artefacts/Release/StCompPluginTests --snapshot /tmp/stcomp   # PNGs of the editor states
+./build/tests/StCompPluginTests_artefacts/Release/StCompPluginTests --auto-gain    # how exact the measured Auto Gain is, on music-like signals
 auval -v aufx Stcm StAu
 ```
 

@@ -1,6 +1,6 @@
 # ST Comp — guide for agents
 
-ST Comp is the general-purpose compressor of the ST family: thirteen styles (modern and vintage, including the
+ST Comp is the general-purpose compressor of the ST family: fourteen styles (modern and vintage, including the
 two-stage LA-76) on one set of controls. Built on the shared module in `../st-shell`
 (https://github.com/davidstokarski/st-shell). Read the shell docs first:
 
@@ -19,13 +19,24 @@ Plugin-specific notes:
   permanent: it is the parameter value). **A style is data**: `StyleInfo` holds up to two `StageSpec`s (detector,
   feed-forward / feedback, knee, curve shape, ratio mapping, timing limits, release type, gain smoothing) plus the
   harmonics it adds. Add or tune a style there, not with `if (style == ...)` in the DSP.
+- What came after 0.3.9 has parameters of its own, behind the released ones and with version hint 2, so that old sessions,
+  presets and automation mean what they did: `extra_style` (styles after the first thirteen; `styleOf`), `release_fast` (counts
+  while `release` is at its lowest), `auto_gain_mode`. Their defaults are the released behaviour. What a new instance and Init
+  have instead (measured Auto Gain, Link 50%) is set in the constructor and in `prepareState`.
+- The rack: four places, `slotId (slot, base)` gives a compressor's parameter IDs (the first one has the released IDs). Removing
+  one never renumbers the others. `setStyle`, `addSlot`, `removeSlot`, `resetSlot`, `copySlot` and `swapSlots` of
+  `StCompProcessor` are one undo step each; the selected place is in `uiState`.
 - DSP: `Source/dsp/Compressor.*` runs any style: per stage detector -> `StageCurve::target` -> ballistics (attack,
   hold, release type) -> sum of the stages -> range. Feedback stages solve their output-detecting curve so their
   steady state equals `Compressor::staticGainDb` (what the knee display draws); tests check it for every style. Keep
   that true. `Source/dsp/Character.*` is the colour stage (style harmonics + Character / Drive),
-  `Source/dsp/SidechainEq.*` the detector filter, `Source/dsp/Engine.*` the whole path (input -> M/S -> side chain ->
-  lookahead -> gain -> oversampled colour -> make-up -> latency-aligned mix -> output -> listen -> bypass) plus the
-  `st::LevelHistory` the displays read. Oversampling changes re-prepare on the message thread
+  `Source/dsp/SidechainEq.*` the detector filter, `Source/dsp/CompSlot.*` one compressor of the rack (M/S -> side chain ->
+  lookahead -> gain -> oversampled colour -> make-up -> latency-aligned mix -> output), `Source/dsp/Engine.*` the whole path
+  (input -> slots in series or parallel -> measured Auto Gain -> rack output -> Delta -> listen -> bypass) plus the
+  `st::LevelHistory` the displays read, one for the rack and one per slot. One compressor with nothing new in use runs
+  `Engine::processSingle`, which is 0.3.9 to the last bit (`--sound` compares 286 renders): don't reorder arithmetic there.
+  The measured Auto Gain is `st::dsp::LoudnessMatch`; what it has learned goes with the session (`addToSession`), a render
+  begins from it and doesn't change it, so renders repeat. Oversampling changes re-prepare on the message thread
   (`StCompProcessor::applyPendingChanges`); lookahead changes are allocation-free, the host latency is updated
   asynchronously.
 - The level history classes (`st::LevelHistory`, `st::HistoryReader`, `st::SmoothScroll`, `st::HistoryPaths`,
@@ -33,7 +44,8 @@ Plugin-specific notes:
 - UI: `Source/ui/Display.*` (level display, knee, meters, side-chain display), `Source/ui/Panels.*` (control panel,
   footer, side-chain popover), `Source/ui/Strip.*` (the multiview module), `Source/PluginEditor.*`.
 - Verify: `StCompPluginTests` (curves and timing per style, lookahead, hold, nulls and latency per oversampling,
-  channel modes, side chain, upward, stress, state, presets, multiview with the installed ST EQ AU),
+  channel modes, side chain, upward, stress, state, presets, multiview with the installed ST EQ AU, the rack),
+  `--rack`, `--sound` and `--state-compat` alone, `--auto-gain` and `--rack-load` print tables,
   `StCompPluginTests --snapshot <dir>` (look at the PNGs), `auval -v aufx Stcm StAu`.
   Website videos: `StCompPluginTests --usecases <dir> [scene ...]` (`tests/UseCases.cpp`, on the shell's
   `st_shell/testing/st_video.h`): scenes vocal-level, drum-glue, deess.
