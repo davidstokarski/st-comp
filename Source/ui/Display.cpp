@@ -28,6 +28,15 @@ namespace
         p.undoManager.beginNewTransaction();
     }
 
+    /** Types the value of a handle in a field over `area`. */
+    void typeValue (st::ValueEntry& entry, juce::Component& over, juce::Rectangle<float> area, StCompProcessor& proc, juce::RangedAudioParameter& p)
+    {
+        entry.open (over, area.toNearestInt(), p.getCurrentValueAsText(), [&proc, &p] (const juce::String& text)
+        {
+            if (const auto v = st::params::readValue (p, text)) proc.change (p.paramID, p.convertFrom0to1 (*v));
+        });
+    }
+
     float raw (const StCompProcessor& p, const juce::String& id) { return p.apvts.getRawParameterValue (id)->load(); }
 
     /** Warm white a little lighter: lines and names on the dark display. */
@@ -70,12 +79,8 @@ namespace
 LevelDisplay::LevelDisplay (StCompProcessor& p) : proc (p), slot (p.getSelectedSlot())
 {
     listenToHistory();
-    setTooltip ("Level history: input (soft body), output (line) and gain reduction (purple; upward gain in blue). Drag the threshold line; on its handle, double-click to type a value, "
-#if JUCE_MAC
-                "Cmd-click to reset.");
-#else
-                "Ctrl-click to reset.");
-#endif
+    setTooltip (juce::String ("Level history: input (soft body), output (line) and gain reduction (purple; upward gain in blue). Drag the threshold line, double-click it to type a value, ")
+                + st::platform::kCmdKey + "-click to reset.");
     shownThreshold = raw (proc, id (ids::threshold));
     upward = proc.isUpward (slot);
 }
@@ -318,13 +323,10 @@ void LevelDisplay::mouseDown (const juce::MouseEvent& e)
 {
     if (chip.contains (e.position)) { showStyleMenu(); return; }
     if (! overThreshold (e.position)) return;
-    if (overHandle (e.position) && (e.mods.isCommandDown() || e.mods.isAltDown()))
-    {
-        // the knobs' reset
-        auto& p = proc.param (id (ids::threshold));
-        proc.change (p.paramID, p.convertFrom0to1 (p.getDefaultValue()));
-        return;
-    }
+    auto& p = proc.param (id (ids::threshold));
+    const auto reset = [this, &p] { proc.change (p.paramID, p.convertFrom0to1 (p.getDefaultValue())); };
+    if (e.mods.isPopupMenu()) { openMenu (*this, p, reset, {}); return; }
+    if (e.mods.isCommandDown() || e.mods.isAltDown()) { reset(); return; }
     newStep (proc);
     dragging = true;
     dragStartDb = raw (proc, id (ids::threshold));
@@ -350,8 +352,8 @@ void LevelDisplay::letGo()
 
 void LevelDisplay::mouseDoubleClick (const juce::MouseEvent& e)
 {
-    if (e.mods.isPopupMenu() || e.mods.isCommandDown() || e.mods.isAltDown() || ! overHandle (e.position)) return;
-    if (onTypeThreshold) onTypeThreshold();
+    if (e.mods.isPopupMenu() || e.mods.isAnyModifierKeyDown() || chip.contains (e.position) || ! overThreshold (e.position)) return;
+    typeValue (valueEntry, *this, handleBounds().translated (0.0f, valueBelowPill).withSizeKeepingCentre (72.0f, 20.0f), proc, proc.param (id (ids::threshold)));
 }
 
 void LevelDisplay::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
@@ -721,12 +723,8 @@ namespace
 
 SidechainDisplay::SidechainDisplay (StCompProcessor& p, int s) : proc (p), slot (s), analyzer (p.sidechainAnalyzer, sidechainSpectrum())
 {
-#if JUCE_MAC
-    const juce::String alt ("Option");
-#else
-    const juce::String alt ("Alt");
-#endif
-    setTooltip ("What the detector hears, and the side-chain filter. Drag the handles, with " + alt + " to hear it while you do; the wheel moves a cut and sets the width of the bell; double-click turns a handle off.");
+    setTooltip (juce::String ("What the detector hears, and the side-chain filter. Drag the handles, with ") + st::platform::kAltKey + " to hear it while you do; the wheel moves a cut and sets the width of the bell; double-click types the frequency; "
+                + st::platform::kCmdKey + "-click turns a handle off.");
 }
 
 bool SidechainDisplay::isOn (int which) const
@@ -792,6 +790,7 @@ void SidechainDisplay::tick (double dt)
     const bool listens = raw (proc, id (ids::scListen)) > 0.5f, nothing = raw (proc, id (ids::scExternal)) > 0.5f && ! proc.hasSidechainInput();
     changed |= listens != std::exchange (listening, listens);
     changed |= nothing != std::exchange (noKey, nothing);
+    if (altSince > 0.0 && juce::Time::getMillisecondCounterHiRes() - altSince > 350.0) take();
     if (changed) repaint();
 }
 
@@ -994,6 +993,16 @@ void SidechainDisplay::mouseDown (const juce::MouseEvent& e)
     mouseMove (e);
     const int h = handleAt (e.position);
     if (h < 0) return;
+    if (e.mods.isPopupMenu())
+    {
+        auto& p = overListen ? proc.param (id (ids::scListen)) : frequencyOf (h);
+        openMenu (*this, p, [this, &p] { proc.change (p.paramID, p.convertFrom0to1 (p.getDefaultValue())); }, [this, bell = h == 1 && ! overListen] (juce::PopupMenu& m)
+        {
+            if (bell) m.addItem ("Turn Off", [this] { reset (1); });
+        });
+        return;
+    }
+    if (e.mods.isCommandDown() && ! overListen) { reset (h); return; }
     newStep (proc);
     wasListening = raw (proc, id (ids::scListen)) > 0.5f;
     if (overListen)
@@ -1007,8 +1016,17 @@ void SidechainDisplay::mouseDown (const juce::MouseEvent& e)
     }
     dragging = h;
     dragStart = handle (h).getCentre();
+    pressedAt = e.position;
     trail.begin (e);
     holdsListen = e.mods.isAltDown() && ! wasListening;
+    if (e.mods.isAltDown()) altSince = juce::Time::getMillisecondCounterHiRes();
+    else take();
+}
+
+/** The drag begins: at once, or with Alt when it is no click. */
+void SidechainDisplay::take()
+{
+    altSince = 0.0;
     if (holdsListen) { gesture (proc, id (ids::scListen), true); listen (true); }
     if (dragging == 0) gesture (proc, id (ids::scLowCut), true);
     if (dragging == 2) gesture (proc, id (ids::scHighCut), true);
@@ -1018,6 +1036,11 @@ void SidechainDisplay::mouseDown (const juce::MouseEvent& e)
 void SidechainDisplay::mouseDrag (const juce::MouseEvent& e)
 {
     if (dragging < 0) return;
+    if (altSince > 0.0)
+    {
+        if (e.position.getDistanceFrom (pressedAt) < 3.0f) return;
+        take();
+    }
     const auto at = dragStart + trail.move (e);
     const float hz = xToHz (at.x);
     if (dragging == 0) setParam (proc, id (ids::scLowCut), juce::jlimit (20.0f, 2000.0f, hz));
@@ -1030,7 +1053,19 @@ void SidechainDisplay::mouseDrag (const juce::MouseEvent& e)
     repaint();
 }
 
-void SidechainDisplay::mouseUp (const juce::MouseEvent&) { letGo(); }
+void SidechainDisplay::mouseUp (const juce::MouseEvent&)
+{
+    const int clicked = altSince > 0.0 ? dragging : -1;
+    letGo();
+    if (clicked >= 0) reset (clicked);
+}
+
+/** Turns a handle off: a cut goes to its end, the bell to 0 dB. */
+void SidechainDisplay::reset (int which)
+{
+    if (which == 1) proc.change (id (ids::scBellGain), 0.0f);
+    else proc.change (frequencyOf (which).paramID, which == 0 ? 20.0f : 20000.0f);
+}
 
 void SidechainDisplay::letGo()
 {
@@ -1043,11 +1078,12 @@ void SidechainDisplay::letGo()
         return;
     }
     if (dragging < 0) return;
+    if (std::exchange (altSince, 0.0) > 0.0) { dragging = -1; holdsListen = false; repaint(); return; }      // nothing has begun
     if (dragging == 0) gesture (proc, id (ids::scLowCut), false);
     if (dragging == 2) gesture (proc, id (ids::scHighCut), false);
     if (dragging == 1) { gesture (proc, id (ids::scBellFreq), false); gesture (proc, id (ids::scBellGain), false); }
     if (std::exchange (holdsListen, false)) { listen (false); gesture (proc, id (ids::scListen), false); }
-    st::gesture::nameStep (proc.param (id (dragging == 0 ? ids::scLowCut : dragging == 1 ? ids::scBellFreq : ids::scHighCut)), &proc.undoManager);
+    st::gesture::nameStep (frequencyOf (dragging), &proc.undoManager);
     dragging = -1;
     repaint();
 }
@@ -1055,8 +1091,8 @@ void SidechainDisplay::letGo()
 void SidechainDisplay::mouseDoubleClick (const juce::MouseEvent& e)
 {
     const int h = handleAt (e.position);
-    if (h < 0 || label (h).listen.contains (e.position)) return;
-    proc.change (id (h == 0 ? ids::scLowCut : h == 1 ? ids::scBellGain : ids::scHighCut), h == 0 ? 20.0f : h == 1 ? 0.0f : 20000.0f);
+    if (e.mods.isPopupMenu() || e.mods.isAnyModifierKeyDown() || h < 0 || label (h).listen.contains (e.position)) return;
+    typeValue (valueEntry, *this, label (h).area, proc, frequencyOf (h));
 }
 
 void SidechainDisplay::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)

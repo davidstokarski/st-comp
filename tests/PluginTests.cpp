@@ -680,15 +680,15 @@ static void testEditorAndMultiView()
             check (tried > 9, "gestures: " + juce::String (tried) + " knobs and values type on double-click and reset on Cmd-click");
         }
 
-        // the threshold handle has the knobs' gestures: Cmd / Ctrl-click resets, double-click types on the centre dial
+        // the threshold line has the knobs' gestures wherever it is taken: Cmd / Ctrl / Alt-click resets, double-click types in place
         auto& d = e->getLevelDisplay();
         auto& threshold = vocal->param (ids::threshold);
-        auto* dial = e->getControlPanel().getKnob (ids::threshold);
         const float before = threshold.getValue();
         auto src = juce::Desktop::getInstance().getMainMouseSource();
+        float x = 0.0f;
         auto click = [&] (juce::ModifierKeys m, int clicks)
         {
-            const auto c = d.handleBounds().getCentre();
+            const auto c = d.handleBounds().getCentre().withX (x);
             const auto now = juce::Time::getCurrentTime();
             const juce::MouseEvent ev (src, c, m, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, &d, &d, now, c, now, clicks, false);
             d.mouseDown (ev);
@@ -696,22 +696,29 @@ static void testEditorAndMultiView()
             if (clicks > 1) d.mouseDoubleClick (ev);
         };
         const juce::ModifierKeys lb (juce::ModifierKeys::leftButtonModifier);
-        for (auto mod : { juce::ModifierKeys::commandModifier, juce::ModifierKeys::altModifier })
+        for (const float place : { 30.0f, 450.0f, d.handleBounds().getCentreX() })
         {
+            x = place;
+            const auto what = "threshold line at " + juce::String (x, 0) + ": ";
+            for (auto mod : { juce::ModifierKeys::commandModifier, juce::ModifierKeys::altModifier })
+            {
+                setParam (*vocal, ids::threshold, -31.0f);
+                click (lb.withFlags (mod), 1);
+                check (std::abs (threshold.getValue() - threshold.getDefaultValue()) < 1.0e-5f, what + "Cmd / Alt-click resets");
+                click (lb.withFlags (mod), 2);
+                check (st::testing::openField (d) == nullptr, what + "two quick resets open no text field");
+            }
             setParam (*vocal, ids::threshold, -31.0f);
-            click (lb.withFlags (mod), 1);
-            check (std::abs (threshold.getValue() - threshold.getDefaultValue()) < 1.0e-5f, "threshold handle: Cmd / Alt-click resets");
-        }
-        setParam (*vocal, ids::threshold, -31.0f);
-        click (lb, 2);
-        check (std::abs (vocal->apvts.getRawParameterValue (ids::threshold)->load() + 31.0f) < 0.02f, "threshold handle: double-click keeps the value");
-        auto* field = dynamic_cast<juce::TextEditor*> (dial->getChildComponent (0));
-        check (field != nullptr, "threshold handle: double-click opens typing on the centre dial");
-        if (field != nullptr)
-        {
+            click (lb, 2);
+            check (std::abs (vocal->apvts.getRawParameterValue (ids::threshold)->load() + 31.0f) < 0.02f, what + "double-click keeps the value");
+            auto* field = st::testing::openField (d);
+            check (field != nullptr, what + "double-click opens a text field on it");
+            if (field == nullptr) continue;
+            check (field->getText() == threshold.getCurrentValueAsText() && std::abs (field->getBounds().toFloat().getCentreX() - d.handleBounds().getCentreX()) < 1.0f, what + "with the value, below the handle");
             field->setText ("-25");
             field->onReturnKey();
-            check (std::abs (vocal->apvts.getRawParameterValue (ids::threshold)->load() + 25.0f) < 0.02f, "centre dial: typed value");
+            check (std::abs (vocal->apvts.getRawParameterValue (ids::threshold)->load() + 25.0f) < 0.02f, what + "typed value");
+            st::pumpMessages (0.01);        // (the field goes with the next message)
         }
         threshold.setValueNotifyingHost (before);
     }

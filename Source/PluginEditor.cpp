@@ -28,7 +28,6 @@ StCompEditor::StCompEditor (StCompProcessor& p)
     header.setBufferedToImage (true);
     header.toFront (false);
 
-    display.onTypeThreshold = [this] { panel.getKnob (ids::threshold)->showTextEntry(); };
     panel.onSidechain = [this] { toggleSidechain(); };
     row.onSelect = [this] (int slot) { selectSlot (slot); };
     footer.onDisplayChanged = [this] (float r, float s) { setDisplay (r, s); };

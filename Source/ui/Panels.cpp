@@ -383,7 +383,7 @@ void ControlPanel::AutoGainChip::showGain()
     const bool measured = proc.apvts.getRawParameterValue (ids::autoGainMode)->load() > 0.5f;
     const int tenths = isOn() && (measured || proc.getNumSlotsOn() == 1) ? juce::roundToInt (proc.getEngine().makeupDb.load() * 10.0f) : 9999;
     if (const int now = 2 * tenths + (measured ? 1 : 0); now == std::exchange (shown, now)) return;
-    setTooltip (juce::String (measured ? "Make-up gain by measured loudness: as loud as the input, to compare honestly." : "Make-up gain estimated from the curve and the drive. Right-click to measure it instead.")
+    setTooltip (juce::String (measured ? "Make-up gain by measured loudness: as loud as the input, to compare honestly. At the start and after a large change it needs a few seconds." : "Make-up gain estimated from the curve and the drive. Right-click to measure it instead.")
                 + (tenths != 9999 ? " Now " + st::card::signedText ((float) tenths * 0.1f) + " dB." : juce::String()));
 }
 
@@ -434,6 +434,7 @@ FooterBar::FooterBar (StCompProcessor& p)
 {
     quality.setFlatStyle (true);
     quality.setCaption ("Oversampling");
+    quality.setTakesWheel (false);
     quality.setTooltip ("Oversampling for the colour stage (style harmonics, drive): less aliasing, adds latency");
     channels.setFlatStyle (true);
     channels.setCaption ("Channels");

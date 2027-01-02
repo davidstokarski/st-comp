@@ -252,6 +252,27 @@ void testSelection()
     w.frames();
     check (w.p.getNumSlotsOn() == 1 && w.p.getSelectedSlot() == 0 && w.e->getControlPanel().getKnob (ids::mix)->getParameter().paramID == ids::mix, "and back to one");
 
+    // the plug-in's bypass stays, that of a single compressor belongs to the rack and its preset
+    for (const float bypassed : { 1.0f, 0.0f })
+    {
+        w.set (ids::bypass, 1.0f - bypassed);
+        w.settle();
+        w.p.ab.copyActiveToOther();
+        w.set (ids::bypass, bypassed);
+        w.set (slotBypassId (0), 1.0f);
+        w.settle();
+        w.p.ab.toggle();
+        check (juce::exactlyEqual (w.plain (ids::bypass), bypassed) && w.plain (slotBypassId (0)) < 0.5f, "A/B leaves Bypass alone, and switches a compressor's own");
+        w.set (slotBypassId (0), 1.0f);
+        check (w.p.presets.loadPreset (1), "a preset");
+        check (juce::exactlyEqual (w.plain (ids::bypass), bypassed) && w.plain (slotBypassId (0)) < 0.5f, "a preset leaves Bypass alone, and sets a compressor's own");
+        w.set (ids::bypass, 1.0f - bypassed);
+        check (! w.p.presets.isModified(), "switching Bypass doesn't modify the preset");
+    }
+    w.set (ids::bypass, 0.0f);
+    w.p.presets.loadPreset (0);
+    w.settle();
+
     // a window on a rack writes nothing
     w.p.addSlot();
     w.settle();
@@ -427,6 +448,139 @@ void testWheel()
     w.ed->removeFromDesktop();
 }
 
+/** The threshold line and the side chain's handles answer like knobs. */
+void testHandles()
+{
+    std::cout << "  the line and the side chain's handles\n";
+    Window w;
+    w.p.addSlot();
+    w.e->openSidechain();
+    w.frames();
+    constexpr int cmd = juce::ModifierKeys::commandModifier, alt = juce::ModifierKeys::altModifier, right = juce::ModifierKeys::rightButtonModifier;
+    auto near = [] (float a, float b) { return std::abs (a - b) < 0.02f * juce::jmax (1.0f, std::abs (b)); };
+    juce::StringArray menus;
+    std::function<void()> menuReset;
+    juce::PopupMenu menu;
+    const HandleMenu noteMenu = [&] (juce::Component&, juce::RangedAudioParameter& q, std::function<void()> reset, const std::function<void (juce::PopupMenu&)>& add)
+    {
+        menus.add (q.paramID);
+        menuReset = reset;
+        menu.clear();
+        if (add) add (menu);
+    };
+    struct Gestures : juce::AudioProcessorParameter::Listener
+    {
+        int begun = 0;
+        void parameterValueChanged (int, float) override {}
+        void parameterGestureChanged (int, bool begins) override { begun += begins ? 1 : 0; }
+    } gestures;
+    for (auto* q : w.p.getParameters()) q->addListener (&gestures);
+
+    // the line, far from its handle
+    auto& d = w.e->getLevelDisplay();
+    d.openMenu = noteMenu;
+    const auto threshold = slotId (1, ids::threshold);
+    w.set (threshold, -30.0f);
+    auto onLine = [&d] (float x) { return d.handleBounds().getCentre().withX (x); };
+    auto before = valuesOf (w.p);
+    drag (d, onLine (40.0f), { 0.0f, 30.0f });
+    const float perPx = d.getRangeDb() / d.getPlot().getHeight();
+    check (std::abs (w.plain (threshold) + 30.0f + 30.0f * perPx) < 0.03f && changedSince (w.p, before) == juce::StringArray (threshold), "the line is dragged at its far end");
+    before = valuesOf (w.p);
+    gestures.begun = 0;
+    drag (d, onLine (40.0f), { 0.0f, 30.0f }, right);
+    check (menus == juce::StringArray (threshold) && changedSince (w.p, before).isEmpty() && gestures.begun == 0, "a right-click on it opens the threshold's menu, and moves nothing");
+    if (menuReset) menuReset();
+    check (near (w.plain (threshold), w.p.param (threshold).convertFrom0to1 (w.p.param (threshold).getDefaultValue())), "the menu's reset");
+    st::testing::click (d, { 400.0f, onLine (400.0f).y + 60.0f }, right);
+    check (menus.size() == 1, "beside the line there is no menu");
+
+    // typing goes to the compressor it was typed for
+    st::testing::doubleClick (d, onLine (200.0f));
+    if (auto* field = st::testing::openField (d)) field->setText ("-41", false);
+    w.e->selectSlot (0);
+    check (near (w.plain (threshold), -41.0f) && near (w.plain (ids::threshold), -18.0f), "a typed threshold goes to the compressor it was typed for");
+    w.e->selectSlot (1);
+    w.frames();
+
+    auto& side = w.e->getSidechainPopover()->getDisplay();
+    side.openMenu = noteMenu;
+    menus.clear();
+    const juce::String names[] { "low cut", "bell", "high cut" }, frequency[] { slotId (1, ids::scLowCut), slotId (1, ids::scBellFreq), slotId (1, ids::scHighCut) },
+                       off[] { frequency[0], slotId (1, ids::scBellGain), frequency[2] };
+    const float offAt[] { 20.0f, 0.0f, 20000.0f }, typed[] { 150.0f, 3200.0f, 7000.0f };
+    const auto listens = slotId (1, ids::scListen);
+    for (int h = 0; h < 3; ++h)
+    {
+        auto settle = [&] { side.tick (0.01); w.settle(); };
+        auto at = [&] { return side.getHandleBounds (h).getCentre(); };
+        auto setUp = [&] { w.set (frequency[0], 100.0f); w.set (frequency[1], 800.0f); w.set (frequency[2], 9000.0f); w.set (off[1], 6.0f); settle(); };
+        setUp();
+        before = valuesOf (w.p);
+        st::testing::doubleClick (side, at());
+        auto* field = st::testing::openField (side);
+        check (field != nullptr && changedSince (w.p, before).isEmpty(), names[h] + ": double-click opens a text field and changes nothing");
+        if (field != nullptr)
+        {
+            check (field->getText() == w.p.param (frequency[h]).getCurrentValueAsText(), names[h] + ": with its frequency (" + field->getText() + ")");
+            field->setText (h == 1 ? "3,2k" : juce::String (typed[h], 0), false);
+            field->onReturnKey();
+            check (near (w.plain (frequency[h]), typed[h]) && changedSince (w.p, before) == juce::StringArray (frequency[h]), names[h] + ": typed " + juce::String (w.plain (frequency[h]), 0) + " Hz");
+            w.settle();
+            w.p.undoLastStep();
+            check (changedSince (w.p, before).isEmpty(), names[h] + ": typing is one undo step");
+        }
+        for (const int mods : { cmd, alt })
+        {
+            setUp();
+            before = valuesOf (w.p);
+            bool heard = false;
+            side.mouseDown (mouseEvent (side, at(), 1, mods));
+            heard = w.plain (listens) > 0.5f;
+            side.mouseUp (mouseEvent (side, at(), 1, mods));
+            check (near (w.plain (off[h]), offAt[h]) && changedSince (w.p, before) == juce::StringArray (off[h]) && ! heard, names[h] + (mods == cmd ? ": Cmd" : ": Alt") + "-click turns it off");
+            side.mouseDoubleClick (mouseEvent (side, at(), 2, mods));
+            check (st::testing::openField (side) == nullptr, names[h] + ": and opens no text field");
+            w.settle();
+            w.p.undoLastStep();
+            check (changedSince (w.p, before).isEmpty(), names[h] + ": in one undo step");
+        }
+        // Alt held still is listening too, and no click
+        setUp();
+        before = valuesOf (w.p);
+        side.mouseDown (mouseEvent (side, at(), 1, alt));
+        juce::Thread::sleep (400);
+        side.tick (0.01);
+        check (w.plain (listens) > 0.5f, names[h] + ": held with Alt it is listened to");
+        side.mouseUp (mouseEvent (side, at(), 1, alt));
+        check (changedSince (w.p, before).isEmpty(), names[h] + ": and is as it was afterwards");
+
+        gestures.begun = 0;
+        drag (side, at(), { 30.0f, 0.0f }, right);
+        check (menus.size() == h + 1 && menus[h] == frequency[h] && changedSince (w.p, before).isEmpty() && gestures.begun == 0, names[h] + ": a right-click opens its frequency's menu, and moves nothing");
+        check (menu.getNumItems() == (h == 1 ? 1 : 0), names[h] + ": only the bell has an item to turn it off");
+        for (juce::PopupMenu::MenuItemIterator it (menu); it.next();) if (it.getItem().action) it.getItem().action();
+        if (menuReset) menuReset();
+        check (near (w.plain (off[h]), offAt[h]) && near (w.plain (frequency[h]), w.p.param (frequency[h]).convertFrom0to1 (w.p.param (frequency[h]).getDefaultValue())), names[h] + ": the menu turns it off and resets its frequency");
+    }
+    for (auto* q : w.p.getParameters()) q->removeListener (&gestures);
+
+    // a menu that changes the latency
+    const std::function<st::Dropdown* (juce::Component&, const juce::String&)> dropdown = [&] (juce::Component& c, const juce::String& id) -> st::Dropdown*
+    {
+        if (auto* m = dynamic_cast<st::Dropdown*> (&c); m != nullptr && m->getParameter().paramID == id) return m;
+        for (auto* child : c.getChildren()) if (auto* m = dropdown (*child, id)) return m;
+        return nullptr;
+    };
+    for (const auto& [id, takes] : { std::pair { ids::quality, false }, { ids::channelMode, true } })
+    {
+        auto* m = dropdown (*w.ed, id);
+        before = valuesOf (w.p);
+        if (m != nullptr) for (int i = 0; i < 2; ++i) m->mouseWheelMove (mouseEvent (*m, { 50.0f, 12.0f }), { 0.0f, -0.25f, false, false, false });
+        check (m != nullptr && changedSince (w.p, before).isEmpty() != takes, juce::String (id) + (takes ? " follows the wheel" : " leaves the wheel alone"));
+    }
+}
+
 /** A text field that is only looked at, or emptied. */
 void testUntouchedFields()
 {
@@ -472,6 +626,7 @@ int runRackWindowTests (int& numChecks)
     testSwitches();
     testClosedWhileHeld();
     testWheel();
+    testHandles();
     testUntouchedFields();
     testCard();
     std::cout << "  " << checks << " checks, " << failures << " failures\n";

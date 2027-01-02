@@ -5,10 +5,12 @@
 namespace stcomp
 {
 
+using HandleMenu = std::function<void (juce::Component&, juce::RangedAudioParameter&, std::function<void()> reset, const std::function<void (juce::PopupMenu&)>&)>;
+
 /** The main display (level history), see HistoryRaster: input, output and gain change (reduction in purple, upward gain
     in blue) on one dB scale, newest at the right: those of the compressor that is selected, or of the plug-in while it has only
-    one. The threshold is a line you drag (anywhere on it, or by its pill handle); on the handle a double-click types a value and
-    Cmd / Ctrl / Alt-click resets, like a knob. The running style is a chip at the top left; click it for the style menu.
+    one. The threshold is a line with the gestures of a knob along its whole length: drag, double-click to type, Cmd / Ctrl / Alt-click to
+    reset, wheel, right-click for the menu. The running style is a chip at the top left; click it for the style menu.
 
     Its background is transparent, and it reaches below the plot, under the panels that float over it. */
 class LevelDisplay : public juce::Component, public juce::SettableTooltipClient
@@ -52,8 +54,8 @@ public:
     /** The threshold's pill handle. */
     juce::Rectangle<float> handleBounds() const;
 
-    /** Double-click on the handle: the owner opens a text field for the threshold (on the centre dial). */
-    std::function<void()> onTypeThreshold;
+    /** Opens the menu of a right-click. Only tests replace it. */
+    HandleMenu openMenu = st::showParameterMenu;
 
 private:
     StCompProcessor& proc;
@@ -69,6 +71,7 @@ private:
     st::PointerTrail trail;
     st::WheelTurn wheel;
     bool wheelOnLine = false;           // where its turn began
+    st::ValueEntry valueEntry;
     float shownThreshold = 0.0f;        // only tick() moves it, and has both places painted: the parameter can change at any time, also in between
     int shownStyle = -1, pictures = 0;
     bool upward = false;                // the colour of the gain change, likewise
@@ -204,7 +207,8 @@ private:
 //==============================================================================
 /** The side-chain filter: the detector's spectrum (before the filter, grey threads) with the filter response on top in
     warm white and three handles: low cut (drag sideways), bell (drag anywhere, wheel = Q) and high cut. The wheel moves a cut, too.
-    Double-click a handle to turn it off. Alt-drag one, or press the headphones beside its value, to hear what the detector hears. */
+    Double-click a handle to type its frequency, Cmd / Ctrl / Alt-click to turn it off, right-click for the menu. Alt-drag one, or press
+    the headphones beside its value, to hear what the detector hears. */
 class SidechainDisplay : public juce::Component, public juce::SettableTooltipClient
 {
 public:
@@ -225,6 +229,7 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    HandleMenu openMenu = st::showParameterMenu;        // (as in LevelDisplay)
 
 private:
     StCompProcessor& proc;
@@ -250,10 +255,12 @@ private:
     bool listening = false, noKey = false, overListen = false;      // as shown; noKey: External is on and nothing comes in
     bool pressedListen = false, wasListening = false, holdsListen = false;
     double listenedAt = 0.0;
-    juce::Point<float> dragStart;
+    double altSince = 0.0;           // pressed with Alt, and neither moved nor held for long yet: a click resets. 0 = not
+    juce::Point<float> dragStart, pressedAt;
     st::PointerTrail trail;
     st::WheelTurn wheel;
     int wheelOn = -1;                // the handle its turn began on
+    st::ValueEntry valueEntry;
     struct Label { juce::String text; juce::Rectangle<float> area, listen; };
     static constexpr float minHz = 20.0f, maxHz = 20000.0f, minDb = -90.0f, maxDb = 0.0f, eqRange = 30.0f;
 
@@ -267,6 +274,9 @@ private:
     float yToEqDb (float y) const;
     juce::String id (const juce::String& base) const { return slotId (slot, base); }
     bool isOn (int which) const;
+    juce::RangedAudioParameter& frequencyOf (int which) const { return proc.param (id (which == 0 ? ids::scLowCut : which == 1 ? ids::scBellFreq : ids::scHighCut)); }
+    void take();
+    void reset (int which);
     Label label (int which) const;
     void listen (bool);
     void letGo();
