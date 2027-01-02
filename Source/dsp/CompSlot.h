@@ -61,6 +61,7 @@ public:
         const juce::AudioBuffer<float>* key = nullptr;       // the side-chain input, if there is one
         bool listening = false;                              // keep what the detector hears (getListen)
         st::AnalyzerSource* tap = nullptr;                   // gets it before the side-chain EQ
+        bool output = true;                                  // false: Engine puts the output gain on, behind its measurement
     };
 
     /** Detector to colour, in place. `taken`: gets what the gain takes away (x - gain x), or null. */

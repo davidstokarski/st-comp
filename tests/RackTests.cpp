@@ -551,24 +551,87 @@ void testAutoGainSwitched()
             const float settled = r.e.makeupDb.load();
             check (std::abs (gain[way] - settled) < 2.5f, juce::String (names[what]) + (way == 0 ? ", at once" : ", dragged") + " in silence: the gain is there when it plays (" + juce::String (gain[way], 2) + " dB, " + juce::String (settled, 2) + " in the end)");
         }
-        check (std::abs (gain[0] - gain[1]) < 0.3f, juce::String (names[what]) + ": dragged as at once");
+        check (std::abs (gain[0] - gain[1]) < 0.3f, juce::String (names[what]) + ": dragged as at once (" + juce::String (gain[0], 2) + ", " + juce::String (gain[1], 2) + ")");
     }
 
-    // a control under automation doesn't make the gain swim
+    // a control under automation: the gain goes along with what it does, so that the loudness moves hardly more than without
     {
-        auto s = one (-30.0f, 10.0f);
-        Ready r (s);
-        run (r.e, drums);
-        float lo = 100.0f, hi = -100.0f;
-        run (r.e, drums, nullptr, [&] (int at)
+        float moves[2] {}, least = 100.0f, most = -100.0f;
+        for (const bool automated : { false, true })
         {
-            s.slots[0].comp.attackMs = 10.0f + 2.0f * (float) std::sin (at * 1.0e-4);
-            r.e.setSettings (s);
-            lo = juce::jmin (lo, r.e.makeupDb.load());
-            hi = juce::jmax (hi, r.e.makeupDb.load());
-        });
-        check (hi - lo < 1.0f, "an automated attack moves the gain by " + juce::String (hi - lo, 2) + " dB");
+            auto s = one (-30.0f, 10.0f);
+            Ready r (s);
+            run (r.e, drums);
+            const auto out = run (r.e, drums, nullptr, [&] (int at)
+            {
+                s.slots[0].comp.attackMs = 10.0f + (automated ? 2.0f * (float) std::sin (at * 1.0e-4) : 0.0f);
+                r.e.setSettings (s);
+                least = juce::jmin (least, r.e.makeupDb.load());
+                most = juce::jmax (most, r.e.makeupDb.load());
+            });
+            float lo = 100.0f, hi = -100.0f;
+            for (double t = 0.0; t <= 7.0; t += 0.25)
+            {
+                lo = juce::jmin (lo, louder (out, drums, t, t + 1.0));
+                hi = juce::jmax (hi, louder (out, drums, t, t + 1.0));
+            }
+            moves[automated ? 1 : 0] = hi - lo;
+        }
+        check (moves[1] < moves[0] + 0.45f, "an automated attack: the loudness moves by " + juce::String (moves[1], 2) + " LU, " + juce::String (moves[0], 2) + " without");
+        check (most - least < 2.0f, "the gain itself by " + juce::String (most - least, 2) + " dB (8 and 12 ms are 1.5 dB apart)");
     }
+
+    // from nothing, or hardly anything, to a lot of compression: what the detector has heard says how far the gain is going to get
+    for (int signal : { 0, 1, 5, 6 })
+        for (float attack : { 1.0f, 10.0f, 100.0f })
+            for (const auto& [from, to] : { std::pair { 0.0f, -40.0f }, { -12.0f, -30.0f } })
+            {
+                const auto& what = signals::all()[(size_t) signal];
+                const auto in = what.make (fs, 8.0);
+                auto s = one (from, attack);
+                Ready r (s);
+                run (r.e, in);
+                s.slots[0].comp.thresholdDb = to;
+                r.e.setSettings (s);
+                const auto out = run (r.e, in);
+                const float first = louder (out, in, 0.0, 1.0), then = louder (out, in, 1.0, 2.0), later = louder (out, in, 3.0, 6.0);
+                check (first < 4.0f && then < 2.5f && then > -4.0f && std::abs (later) < 1.6f, juce::String (what.name) + ", attack " + juce::String (attack, 0) + " ms, threshold " + juce::String (from, 0) + " to " + juce::String (to, 0) + ": "
+                       + juce::String (first, 2) + " LU in the first second, " + juce::String (then, 2) + " in the next, " + juce::String (later, 2) + " later");
+            }
+}
+
+/** Delta, the output gains, Bypass, Listen and the Auto Gain switch are no change of what is measured: after them it is as if they
+    had never been touched. */
+void testNothingForgotten()
+{
+    std::cout << "  measured Auto Gain, switches beside it\n";
+    const auto in = signals::all()[6].make (48000.0, 6.0);
+    static const char* const names[] = { "Delta", "the rack's output", "Bypass", "Auto Gain", "Listen", "the last output gain" };
+    for (int count : { 1, 3 })
+        for (bool parallel : { false, true })
+            for (int what = 0; what < 6; ++what)
+            {
+                if (what == 5 && parallel && count > 1) continue;       // (that one is the balance of the rack)
+                auto s = rack (count, parallel);
+                s.autoGain = s.measured = true;
+                for (auto& slot : s.slots) slot.mix = 0.8f;
+                Ready still (s, what % 2 * 2), touched (s, what % 2 * 2);
+                const auto want = run (still.e, in);
+                const auto out = run (touched.e, in, nullptr, [&] (int at)
+                {
+                    if (at != 64 * 1500 && at != 64 * 2500) return;
+                    const bool on = at == 64 * 1500;
+                    if (what == 0) s.delta = on;
+                    if (what == 1) s.rackDb = on ? 7.0f : 0.0f;
+                    if (what == 2) s.bypass = on;
+                    if (what == 3) s.autoGain = ! on;
+                    if (what == 4) s.slots[0].listen = on;
+                    if (what == 5) s.slots[(size_t) count - 1].outputDb = on ? -9.0f : 0.0f;
+                    touched.e.setSettings (s);
+                });
+                check (worst (out, want, 0, 64 * 2540) <= 0.0f && touched.e.getLearned().toString() == still.e.getLearned().toString(),
+                       juce::String (count) + " in " + name (parallel) + ": " + names[what] + " there and back leaves nothing behind (" + juce::String (worst (out, want, 0, 64 * 2540), 9) + ")");
+            }
 }
 
 void setPlain (StCompProcessor&, const juce::String& id, float);
@@ -937,6 +1000,7 @@ int runRackTests (int& numChecks)
     testDelta();
     testAutoGain();
     testAutoGainSwitched();
+    testNothingForgotten();
     testBadInput();
     testNothingStale();
     testReleaseBelowFive();

@@ -95,6 +95,7 @@ private:
 
     juce::AudioBuffer<float> raw, sum, branch, deltaBuf;
     std::vector<float> inGainRamp;
+    static constexpr double fadeMs = 20.0;
     double fs = 48000.0;
     int maxBlock = 64, channels = 2, quality = 0, latency = 0;
     bool prepared = false, parallel = false;
@@ -108,6 +109,9 @@ private:
     std::atomic<bool> newlyGiven { false };    // ...which has come with setLearned(), for the settings as they are then
     std::atomic<bool> fromSilence { false };
     EngineSettings keptFor;                    // otherwise for these
+    std::uint32_t heardSince = 0;              // the first frame of the histories that belongs to it
+    struct Guess { float reach = 0.0f; std::uint32_t at = 0; };
+    std::array<Guess, kNumSlots> guesses;      // how far each gets along its curve, and the frame that was worked out in
     using Numbers = std::array<std::atomic<float>, LearnedGain::size>;
     Numbers kept {}, given {};                 // the audio thread's own, and what setLearned() brings: neither overwrites the other
 
@@ -129,7 +133,9 @@ private:
     void keepLearned() noexcept;
     static void store (Numbers&, const LearnedGain&) noexcept;
     void follow (const EngineSettings& was, const EngineSettings& now) noexcept;
-    float expectChange (const EngineSettings& was, const EngineSettings& now, float& doubt) noexcept;
+    /** What a change does to the level, how unsure that is, and the slowest attack and release on the way there. */
+    struct Expected { float changeDb = 0.0f, doubt = 0.0f, attackMs = 0.0f, releaseMs = 0.0f; };
+    Expected expectChange (const EngineSettings& was, const EngineSettings& now) noexcept;
 };
 
 } // namespace stcomp

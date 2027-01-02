@@ -261,7 +261,7 @@ void CompSlot::process (float* const* x, const Block& b, float* const* sum, floa
     float* taken[2] = { keyBuf.getWritePointer (0), numCh > 1 ? keyBuf.getWritePointer (1) : nullptr };     // (the key has been read by then)
     compress (x, b, delta != nullptr ? taken : nullptr);
 
-    const bool moves = mixAmount.isSmoothing() || share.isSmoothing() || makeup.isSmoothing() || outGain.isSmoothing();
+    const bool moves = mixAmount.isSmoothing() || share.isSmoothing() || makeup.isSmoothing() || (b.output && outGain.isSmoothing());
     mixAmount.fillRamp (mixRamp.data(), n);
     const bool shareMoves = share.isSmoothing();
     share.fillRamp (shareRamp.data(), n);
@@ -296,12 +296,12 @@ void CompSlot::process (float* const* x, const Block& b, float* const* sum, floa
     if (moves)
         for (int i = 0; i < n; ++i)
         {
-            const float mk = makeup.getNext(), og = outGain.getNext();
+            const float mk = makeup.getNext(), og = b.output ? outGain.getNext() : 1.0f;
             for (int c = 0; c < numCh; ++c) x[c][i] = (r[c][i] + mx[i] * (x[c][i] * mk - r[c][i])) * og;
         }
     else
     {
-        const float wet = mx[0] * makeup.getCurrent() * outGain.getCurrent(), untouched = (1.0f - mx[0]) * outGain.getCurrent();
+        const float og = b.output ? outGain.getCurrent() : 1.0f, wet = mx[0] * makeup.getCurrent() * og, untouched = (1.0f - mx[0]) * og;
         for (int c = 0; c < numCh; ++c)
         {
             if (untouched == 0.0f && juce::exactlyEqual (wet, 1.0f)) continue;
@@ -329,7 +329,7 @@ void CompSlot::process (float* const* x, const Block& b, float* const* sum, floa
                 for (int i = 0; i < n; ++i) x[c][i] = r[c][i] + sh[i] * (x[c][i] - r[c][i]);
         for (int c = 0; c < numCh; ++c) outPeak = juce::jmax (outPeak, peakOf (x[c], n));
     }
-    meter (inPeak, outPeak, settings.bypass ? 0.0f : grDb.load (std::memory_order_relaxed), comp.getDetectorDb());
+    meter (inPeak, b.output ? outPeak : outPeak * outGain.getCurrent(), settings.bypass ? 0.0f : grDb.load (std::memory_order_relaxed), comp.getDetectorDb());
 }
 
 void CompSlot::meter (float inPeak, float outPeak, float gr, float det) noexcept

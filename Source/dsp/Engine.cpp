@@ -81,6 +81,8 @@ void Engine::beginFromLearned() noexcept
     const auto g = getLearned();
     match.start (g.match);
     for (int s = 0; s < kNumSlots; ++s) slots[(size_t) s].levels = g.levels[(size_t) s];
+    heardSince = history.getWritten();
+    guesses = {};
     follow (keptFor, settings);
     if (! settings.measured) return;
     makeupDb.store (match.getGainDb(), std::memory_order_relaxed);
@@ -105,7 +107,7 @@ void Engine::prepare (double sampleRate, int maxBlockSize, int numChannels)
     for (auto* b : { &raw, &sum, &branch, &deltaBuf }) b->setSize (channels, maxBlock, false, true, true);
     inGainRamp.assign ((size_t) maxBlock, 1.0f);
 
-    for (auto* s : { &inGain, &bypassAmount, &listenAmount, &deltaAmount, &rackGain, &matchGain, &untouched }) s->prepare (fs, 20.0);
+    for (auto* s : { &inGain, &bypassAmount, &listenAmount, &deltaAmount, &rackGain, &matchGain, &untouched }) s->prepare (fs, fadeMs);
     passage.prepare (fs, 10.0);
     match.prepare (fs);
 
@@ -274,12 +276,28 @@ bool Engine::tapsDetector() const noexcept
 /** What was measured with other settings, for these. */
 void Engine::follow (const EngineSettings& was, const EngineSettings& now) noexcept
 {
-    if (was == now) return;
-    float doubt = 0.0f;
-    const float change = expectChange (was, now, doubt);
+    // (what comes after the measurement, or is only listened to, changes nothing it goes by)
+    auto before = was;
+    before.rackDb = now.rackDb;
+    before.autoGain = now.autoGain;
+    before.measured = now.measured;
+    before.delta = now.delta;
+    before.bypass = now.bypass;
+    for (size_t i = 0; i < kNumSlots; ++i) before.slots[i].listen = now.slots[i].listen;
+    if (before == now) return;
+
+    const auto e = expectChange (was, now);
+    const float gain = match.getGainDb();
     auto isHeard = [] (const SlotSettings& s) { return s.on && ! s.bypass; };
-    if (std::any_of (now.slots.begin(), now.slots.end(), isHeard)) match.expect (change, doubt);
-    else                                                           match.expect (match.getGainDb());      // nothing is done to the signal: no need to guess
+    if (std::any_of (now.slots.begin(), now.slots.end(), isHeard))
+        match.expect (e.changeDb, e.doubt, juce::jlimit (0.1f, 0.6f, 0.001f * (e.changeDb < 0.0f ? 4.0f * e.attackMs : 2.0f * e.releaseMs)));
+    else
+        match.expect (gain);      // nothing is done to the signal: no need to guess
+    // more gain comes in step with the compressors, so that nothing they haven't caught yet jumps out
+    if (! now.autoGain || match.getGainDb() <= gain) return;
+    matchGain.setRampLength ((int) (fs * 0.001 * juce::jlimit (80.0f, 300.0f, 3.0f * e.attackMs)));
+    matchGain.setTarget (st::dsp::dbToGain (match.getGainDb()));
+    matchGain.setRampLength ((int) (fs * 0.001 * fadeMs));
 }
 
 //==============================================================================
@@ -301,19 +319,33 @@ static float unforeseen (const SlotSettings& a, const SlotSettings& b) noexcept
 /** How much louder or quieter the wet signal is going to be (dB, without the output gains). Each compressor's curve over the levels
     its detector has heard, as far as it has followed that curve until now. The levels move by what changes in front of it, and stay
     moved: the next change goes on from there, also when nothing has played in between. */
-float Engine::expectChange (const EngineSettings& was, const EngineSettings& now, float& doubt) noexcept
+Engine::Expected Engine::expectChange (const EngineSettings& was, const EngineSettings& now) noexcept
 {
+    Expected e;
     std::array<st::dsp::LevelSpread, kNumSlots> heard;
     for (size_t i = 0; i < kNumSlots; ++i) heard[i] = slots[i].levels;
     int known = -1;
     for (int i = kNumSlots; --i >= 0;)
         if (heard[(size_t) i].weight > 0.0f && ! was.slots[(size_t) i].externalSidechain) known = i;
 
-    auto guess = [] (const SlotSettings& s)
+    auto attackOf = [] (const SlotSettings& s)
     {
         const auto& spec = getStyleInfo (s.comp.style).stages[0];
-        return st::dsp::LevelSpread::reachFor (spec.fixedAttackMs >= 0.0f ? spec.fixedAttackMs : juce::jmax (spec.minAttackMs, s.comp.attackMs));
+        return spec.fixedAttackMs >= 0.0f ? spec.fixedAttackMs : juce::jmax (spec.minAttackMs, s.comp.attackMs);
     };
+    auto releaseOf = [] (const SlotSettings& s)
+    {
+        const auto& spec = getStyleInfo (s.comp.style).stages[0];
+        return (spec.fixedReleaseMs >= 0.0f ? spec.fixedReleaseMs : s.comp.releaseMs) * spec.releaseScale;
+    };
+    // how far a compressor gets along its curve: by what the detector of `from` has heard lately, or by the attack alone
+    auto guess = [&] (const SlotSettings& s, size_t from, float shift)
+    {
+        const float r = s.externalSidechain ? 0.0f : heard[from].reachIn (slots[from].history, heardSince,
+                            [&] (float db) { return Compressor::staticGainDb (db + shift, s.comp); }, attackOf (s), releaseOf (s), getStyleInfo (s.comp.style).stages[0].feedback);
+        return r > 0.0f ? r : st::dsp::LevelSpread::reachFor (attackOf (s));
+    };
+    const std::uint32_t at = history.getWritten();
     // what the gain alone does; its detector `shift` dB above the levels
     auto curveOf = [] (const SlotSettings& s, const st::dsp::LevelSpread& levels, float shift)
     {
@@ -342,32 +374,46 @@ float Engine::expectChange (const EngineSettings& was, const EngineSettings& now
         const bool own = heard[i].weight > 0.0f;
         if (! own && known < 0) continue;
         auto& levels = own ? heard[i] : heard[(size_t) known];
-        const float from = own ? 0.0f : upWas - fedWas[(size_t) known] + a.sidechain.gainDb - was.slots[(size_t) known].sidechain.gainDb;
+        const float offset = own ? 0.0f : upWas - fedWas[(size_t) known] + a.sidechain.gainDb - was.slots[(size_t) known].sidechain.gainDb;
         const float shift = (b.externalSidechain ? 0.0f : upNow - upWas + now.inputDb - was.inputDb) + b.sidechain.gainDb - a.sidechain.gainDb;
         if (! a.on && ! b.on)
         {
             if (own) slots[i].levels.middle += shift;
             continue;
         }
-        const float guessed = guess (a), reach = own ? levels.reachAt (curveOf (a, levels, 0.0f), guessed) : guessed,
-                    then = juce::jlimit (0.05f, 1.2f, reach * guess (b) / guessed);
-        gainWas[i] = gainOf (a, levels, from, reach);
-        gainNow[i] = gainOf (b, levels, from + shift, then);
+        // (one that only gets louder or quieter behind its gain goes on as it does)
+        const bool moves = ! own || shift != 0.0f || a.on != b.on || ! (a.comp == b.comp) || ! (a.sidechain == b.sidechain) || a.externalSidechain != b.externalSidechain;
+        const size_t from = own ? i : (size_t) known;
+        const float asked = curveOf (a, levels, 0.0f);
+        // (while a control is dragged, what was worked out for the step before, as long as there is nothing newer to go by)
+        auto& last = guesses[i];
+        const float guessed = ! moves ? st::dsp::LevelSpread::reachFor (attackOf (a)) : last.reach > 0.0f && last.at == at ? last.reach : guess (a, from, offset);
+        if (moves) last = { guess (b, from, offset + shift), at };
+        const float reach = own ? levels.reachAt (asked, guessed) : guessed,
+                    then = ! moves ? reach : juce::jlimit (0.05f, 1.2f, (own ? levels.reachAt (asked, guessed, true) : guessed) * last.reach / guessed);
+        gainWas[i] = gainOf (a, levels, offset, reach);
+        gainNow[i] = gainOf (b, levels, offset + shift, then);
         if (! was.parallel && a.on && ! a.bypass) upWas += gainWas[i] + a.outputDb;
         if (! now.parallel && b.on && ! b.bypass) upNow += gainNow[i] + b.outputDb;
         const float unsure = a.on && b.on ? unforeseen (a, b) : 0.0f;
-        doubt = juce::jmax (doubt, unsure);
-        if (own)
+        e.doubt = juce::jmax (e.doubt, unsure);
+        if (moves || a.bypass != b.bypass)
+        {
+            e.attackMs = juce::jmax (e.attackMs, attackOf (b));
+            e.releaseMs = juce::jmax (e.releaseMs, releaseOf (b));
+        }
+        if (own && moves)
         {
             const float will = then * curveOf (b, levels, shift);
             slots[i].levels.move (shift, then, will, std::exp (-0.7f * std::abs (will - st::dsp::powerToDb (levels.gained))) * (1.0f - unsure));
         }
     }
-    if (was.channelMode != now.channelMode) doubt = juce::jmax (doubt, 0.5f);
+    if (was.channelMode != now.channelMode) e.doubt = juce::jmax (e.doubt, 0.5f);
 
     auto total = [] (const EngineSettings& s, const std::array<float, kNumSlots>& gain)
     {
         float chain = 0.0f, out = 0.0f, wet = 0.0f;
+        int audible = 0;
         for (size_t i = 0; i < kNumSlots; ++i)
             if (s.slots[i].on && ! s.slots[i].bypass)
             {
@@ -375,10 +421,12 @@ float Engine::expectChange (const EngineSettings& was, const EngineSettings& now
                 chain += gain[i];
                 out += og;
                 wet += og * st::dsp::dbToGain (gain[i]);
+                ++audible;
             }
-        return s.parallel ? (out > 0.0f ? st::dsp::gainToDb (wet / out) : 0.0f) : chain;
+        return s.parallel && audible > 1 ? st::dsp::gainToDb (wet / out) : chain;
     };
-    return total (now, gainNow) - total (was, gainWas);
+    e.changeDb = total (now, gainNow) - total (was, gainWas);
+    return e;
 }
 
 //==============================================================================
@@ -636,10 +684,17 @@ void Engine::processRack (float* const* d, CompSlot::Block block, float inGainNo
     blockDetector = -120.0f;
     bool firstOne = true;
     if (parallel) sum.clear (0, n);
+    // the output gain at the very end is none of the measurement's business, also while it moves
+    LinearSmoother* lastGain = nullptr;
+    int running = 0;
+    for (auto& slot : slots)
+        if (slot.active)
+            lastGain = (++running == 1 || ! parallel) && ! slot.share.isSmoothing() && juce::exactlyEqual (slot.share.getCurrent(), 1.0f) ? &slot.outGain : nullptr;
     for (int i = 0; i < kNumSlots; ++i)
     {
         auto& slot = slots[(size_t) i];
         if (! slot.active) continue;
+        block.output = &slot.outGain != lastGain;
         block.listening = listening && i == listenSlot;
         block.tap = taps && i == tapSlot.load (std::memory_order_relaxed) ? tap.load (std::memory_order_relaxed) : nullptr;
         if (parallel)
@@ -650,7 +705,7 @@ void Engine::processRack (float* const* d, CompSlot::Block block, float inGainNo
         }
         else slot.process (d, block, nullptr, deltaRuns ? taken : nullptr);
 
-        const float share = slot.share.getCurrent(), strongest = slot.grDb.load (std::memory_order_relaxed), og = slot.outGain.getCurrent();
+        const float share = slot.share.getCurrent(), strongest = slot.grDb.load (std::memory_order_relaxed), og = block.output ? slot.outGain.getCurrent() : 1.0f;
         gr += share * strongest;
         parts += share * dbToGain (strongest);
         user = parallel ? user + share * og : user * (1.0f + share * (og - 1.0f));
@@ -696,11 +751,11 @@ void Engine::processRack (float* const* d, CompSlot::Block block, float inGainNo
     if (deltaRuns && deltaWarmUp > 0 && (deltaWarmUp -= n) <= 0) deltaAmount.setTarget (settings.delta ? 1.0f : 0.0f);
     const float* ls[2] = { slots[(size_t) listenSlot].getListen (0), numCh > 1 ? slots[(size_t) listenSlot].getListen (1) : nullptr };
     const bool moves = matchGain.isSmoothing() || rackGain.isSmoothing() || passage.isSmoothing() || deltaAmount.isSmoothing()
-                       || listenAmount.isSmoothing() || bypassAmount.isSmoothing();
+                       || listenAmount.isSmoothing() || bypassAmount.isSmoothing() || (lastGain != nullptr && lastGain->isSmoothing());
     if (moves)
         for (int i = 0; i < n; ++i)
         {
-            const float g = matchGain.getNext() * rackGain.getNext() * passage.getNext(), dl = deltaAmount.getNext(), li = listenAmount.getNext(), bp = bypassAmount.getNext();
+            const float g = matchGain.getNext() * rackGain.getNext() * passage.getNext() * (lastGain != nullptr ? lastGain->getNext() : 1.0f), dl = deltaAmount.getNext(), li = listenAmount.getNext(), bp = bypassAmount.getNext();
             for (int c = 0; c < numCh; ++c)
             {
                 float y = g * d[c][i];
@@ -712,7 +767,7 @@ void Engine::processRack (float* const* d, CompSlot::Block block, float inGainNo
     else
     {
         const float bp = bypassAmount.getCurrent(), li = listening ? listenAmount.getCurrent() : 0.0f, dl = deltaRuns ? deltaAmount.getCurrent() : 0.0f;
-        const float wet = matchGain.getCurrent() * rackGain.getCurrent() * passage.getCurrent() * (1.0f - dl) * (1.0f - li) * (1.0f - bp);
+        const float wet = matchGain.getCurrent() * rackGain.getCurrent() * passage.getCurrent() * (lastGain != nullptr ? lastGain->getCurrent() : 1.0f) * (1.0f - dl) * (1.0f - li) * (1.0f - bp);
         const float deltaG = dl * (1.0f - li) * (1.0f - bp), listenG = li * (1.0f - bp);
         for (int c = 0; c < numCh; ++c)
         {
