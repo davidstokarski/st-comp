@@ -58,38 +58,50 @@ every style. The tests check this for every style.
 ## Controls
 
 - **Threshold** (also the dashed line in the display; drag it), **Ratio**, **Knee**, **Range**
-- **Attack**, **Release** with **Auto** (programme-dependent), **Hold**, **Lookahead** (0 to 20 ms, adds latency)
+- **Attack**, **Release** with **Auto** (programme-dependent), **Hold**, **Lookahead** (0 to 20 ms, adds latency). Release goes
+  down to 0.1 ms: below 5 ms the same knob moves a second parameter, so automation from older versions means what it did.
 - **Character**: Clean, Tube, Diode, Tape, Transformer or Bright, with **Drive**. It runs after the compressor,
   oversampled, on top of the harmonics each style adds by itself. Tube, Diode, Tape and Transformer are analog models:
   Tube grows even harmonics into the note, Tape gives way at loud highs first, Transformer works hardest on the lows.
 - **Mix** (parallel compression, latency aligned), **Output** with **Auto Gain**: it measures how loud the music is before and
   after, and keeps it there, typically within half a LU after three seconds. It goes by the last ten seconds or so, so it
-  doesn't pump, and follows a control that you turn at once. Sessions from older versions keep their estimate from the curve.
+  doesn't pump, and follows a control that you turn at once. Sessions from older versions keep their estimate from the curve
+  until you switch it off and on. Right-click it to choose between the two.
 - **Side Chain** (button on the panel): side-chain level, a 24 dB/oct low cut, a bell, a 12 dB/oct high cut (drag
-  them on the side-chain spectrum), **External** side-chain input, **Listen** to what the detector hears, and **Link**.
+  them on the side-chain spectrum), **External** side-chain input, **Listen** to what the detector hears, and **Link**. The button
+  says what is on (EQ, Ext, Listen). Drag a handle with Alt to listen while you move it, or use the headphones beside its value:
+  hold them to listen, click them to keep listening. When External is on and nothing comes in, the display says so.
 - Footer: **Oversampling** (off, 2x, 4x or 8x for the colour stage), **Channels** (Stereo, Mid/Side, Mid, Side, Left or
-  Right), level display **Range** and **Time**, **In** gain, **Bypass**.
+  Right), level display **Range** and **Time**, **In** gain, **Out** gain, **Delta**, **Bypass**. Click Delta to switch it, or hold
+  it to listen for a moment.
 - The knee display is a control too: drag sideways for threshold, up and down for ratio.
 - Gestures: double-click a knob or the threshold handle to type a value, Cmd-click (Ctrl-click on Windows) to reset,
-  Shift to drag finely.
+  Shift to drag finely. The wheel moves decibels in steps of 0.2 dB.
 
 ![Side chain](docs/sidechain.png)
 
 ## The rack
 
-An instance holds up to four compressors, each with its own style, controls and side chain.
+An instance holds up to four compressors, each with its own style, controls and side chain. The **+** beside the knee display adds
+one. Each is a tile: the large one is selected, and the whole window shows its levels and controls. Click a small one to select it.
 
-- **Series**: one into the next. Lookahead and oversampling latencies add up.
+- **Series**: one into the next, as the line above the tiles shows. Click the word in it to change to parallel. Lookahead and oversampling latencies add up.
 - **Parallel**: all hear the input, the output is their average. They stay aligned whatever their lookahead is.
-- Each can be bypassed by itself. Changing places swaps two of them, the others stay where they are.
-- Input gain, Auto Gain, rack output, channel mode, oversampling and bypass belong to all of them together.
+- Each can be bypassed with the power button on its tile. Right-click a tile to copy it to another, move it, reset or remove it.
+  Moving swaps two of them, the others stay where they are. The first one can be bypassed, but not removed.
+- The bar in a small tile is its gain change; the meters at the right belong to all of them together.
+- Undo selects the compressor that it changes.
+- Input gain, Auto Gain, output gain (Out in the footer), channel mode, oversampling and bypass belong to all of them together.
 - **Delta** plays what the compressors take away, without Drive and make-up gain.
+
+![Four in parallel](docs/rack.png)
 
 ## Display
 
 - **Level history**: input as a soft grey fill, output as a clear line with fainter threads below it, gain reduction
   as purple threads hanging from the top (upward gain in blue), newest on the right. Click the style chip at the top left to change the style.
-- **Knee**: the running style's transfer curve, with the live detector level riding it.
+  With several compressors it shows the selected one's.
+- **Knee**: the running style's transfer curve, with the live detector level riding it. It is the selected compressor's tile.
 - **Meters**: In, GR (or Gain for Upward) and Out, with peak hold.
 
 ![Upward](docs/upward.png)
@@ -98,7 +110,8 @@ An instance holds up to four compressors, each with its own style, controls and 
 
 The header's multiview button opens the shell's multiview: every ST plug-in in the session, track by track, with ST
 Comp's module first in each row. The module shows the style (click it to change), live gain change, a level/GR
-history with the threshold, a bypass switch, and Threshold, Ratio, Attack, Release, Mix and Out.
+history with the threshold, a bypass switch, and Threshold, Ratio, Attack, Release, Mix and Out. Of several compressors it has the
+selected one's controls; the style menu picks another.
 
 ![Multiview](docs/multiview.png)
 

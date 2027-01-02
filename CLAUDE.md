@@ -41,12 +41,17 @@ Plugin-specific notes:
   asynchronously.
 - The level history classes (`st::LevelHistory`, `st::HistoryReader`, `st::SmoothScroll`, `st::HistoryPaths`,
   `st::LiveLevels`) live in the shell. Gain change is signed: negative = reduction, positive = upward.
-- UI: `Source/ui/Display.*` (level display, knee, meters, side-chain display), `Source/ui/Panels.*` (control panel,
-  footer, side-chain popover), `Source/ui/Strip.*` (the multiview module), `Source/PluginEditor.*`.
+- UI: `Source/ui/Display.*` (level display, a compressor's tile = the knee, meters, side-chain display), `Source/ui/SlotRow.*` (the
+  tiles, "+", the line with Series / Parallel), `Source/ui/Panels.*` (control panel, footer, side-chain popover),
+  `Source/ui/Strip.*` (the multiview module), `Source/PluginEditor.*`.
+- The window shows one compressor, `getSelectedSlot()`. Shell controls are bound to a parameter for life, so another selection builds
+  the panel and the popover anew (`setSlot`); `StCompEditor::followSelection` does it once nothing is held. Write parameter IDs as
+  `slotId (slot, base)` in the UI, never a bare `ids::` name of a compressor's own parameter. One compressor must look as it did before
+  there was a rack, plus the "+".
 - Verify: `StCompPluginTests` (curves and timing per style, lookahead, hold, nulls and latency per oversampling,
-  channel modes, side chain, upward, stress, state, presets, multiview with the installed ST EQ AU, the rack),
+  channel modes, side chain, upward, stress, state, presets, multiview with the installed ST EQ AU, the rack and its window),
   `--rack`, `--sound` and `--state-compat` alone, `--auto-gain` and `--rack-load` print tables,
-  `StCompPluginTests --snapshot <dir>` (look at the PNGs), `auval -v aufx Stcm StAu`.
+  `StCompPluginTests --snapshot <dir> [number ...]` (look at the PNGs), `auval -v aufx Stcm StAu`.
   Website videos: `StCompPluginTests --usecases <dir> [scene ...]` (`tests/UseCases.cpp`, on the shell's
   `st_shell/testing/st_video.h`): scenes vocal-level, drum-glue, deess.
 - Release: `scripts/release.sh`.
