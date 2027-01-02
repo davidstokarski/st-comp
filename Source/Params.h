@@ -50,6 +50,8 @@ namespace ids
 constexpr int kNumSlots = 4;
 /** The ID of a compressor's own parameter (getSlotIds), slot 0..3. */
 juce::String slotId (int slot, const juce::String& base);
+/** "Comp 2" */
+juce::String slotName (int slot);
 /** Whether a compressor is there (slot 1..3). */
 juce::String slotOnId (int slot);
 /** Silences one compressor to hear what it does; its latency stays. */

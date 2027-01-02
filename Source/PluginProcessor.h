@@ -39,11 +39,23 @@ public:
     stcomp::CompSettings getCompSettings (int slot = 0) const noexcept;
     stcomp::SidechainSettings getSidechainSettings (int slot = 0) const noexcept;
 
+    /** The levels to show for a compressor: its own, or those of the whole plug-in while it is the only one. */
+    const st::LevelHistory& getHistory (int slot) const noexcept { return getNumSlotsOn() > 1 ? engine.getSlot (slot).history : engine.history; }
+    /** Whether anything can come in at the side-chain input. */
+    bool hasSidechainInput() const { return getBusCount (true) > 1 && getChannelCountOfBus (true, 1) > 0; }
+
     /** The compressor that the window shows, or the next one that is there. Kept with the session, not part of presets. */
     int getSelectedSlot() const noexcept;
     void setSelectedSlot (int slot);
 
     // ---- what the window does with them (message thread), each one undo step
+    /** One parameter, as a whole gesture. */
+    void change (const juce::String& id, float plain);
+    /** Switched on, Auto Gain measures: also in a session from when it was an estimate, unless that has been asked for. */
+    void setAutoGain (bool on);
+    void setAutoGainMode (stcomp::AutoGain);
+    /** Side-chain Listen off, but for one compressor (part of the step that is going on). */
+    void stopListening (int except);
     void setStyle (int slot, int style);
     /** A new compressor, as Init has it, in the first free place; it is the selected one then. -1 if all are in use. */
     int addSlot();

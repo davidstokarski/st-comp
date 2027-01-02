@@ -48,7 +48,7 @@ namespace
     {
         const bool added = slot > 0 || base == ids::extraStyle || base == ids::releaseFast;
         const juce::ParameterID id { slotId (slot, base), added ? 2 : 1 };
-        auto named = [slot] (const char* name) { return slot == 0 ? juce::String (name) : "Comp " + juce::String (slot + 1) + " " + name; };
+        auto named = [slot] (const char* name) { return slot == 0 ? juce::String (name) : slotName (slot) + " " + name; };
         auto number = [&] (const char* name, juce::NormalisableRange<float> range, float def, juce::AudioParameterFloatAttributes attrs)
         {
             return std::make_unique<juce::AudioParameterFloat> (id, named (name), range, def, attrs);
@@ -95,6 +95,7 @@ namespace
 }
 
 juce::String slotId (int slot, const juce::String& base) { return slot <= 0 ? base : "c" + juce::String (slot + 1) + "_" + base; }
+juce::String slotName (int slot) { return "Comp " + juce::String (slot + 1); }
 juce::String slotOnId (int slot)                         { jassert (slot > 0); return slotId (slot, "on"); }
 juce::String slotBypassId (int slot)                     { return "c" + juce::String (slot + 1) + "_bypass"; }
 
@@ -147,7 +148,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     }
     for (int slot = 1; slot < kNumSlots; ++slot)
     {
-        const auto name = "Comp " + juce::String (slot + 1);
+        const auto name = slotName (slot);
         auto g = std::make_unique<juce::AudioProcessorParameterGroup> ("comp" + juce::String (slot + 1), name, " | ");
         g->addChild (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { slotOnId (slot), 2 }, name + " On", false));
         g->addChild (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { slotBypassId (slot), 2 }, name + " Bypass", false));

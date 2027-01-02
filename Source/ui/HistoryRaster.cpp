@@ -53,17 +53,15 @@ bool HistoryRaster::Layout::operator== (const Layout& o) const noexcept
 
 bool HistoryRaster::set (const st::HistoryReader& r, double pos, double fpp, const Layout& l)
 {
-    const bool otherLayout = ! (l == layout);
-    if (reader == &r && juce::exactlyEqual (pos, position) && juce::exactlyEqual (fpp, framesPerPixel) && ! otherLayout) return dirty;
+    const bool otherLayout = ! (l == layout), otherReader = reader != &r;
+    if (! otherReader && juce::exactlyEqual (pos, position) && juce::exactlyEqual (fpp, framesPerPixel) && ! otherLayout) return dirty;
     reader = &r;
     position = pos;
     framesPerPixel = fpp;
     layout = l;
     if (otherLayout)
-    {
         tablesReady = false;
-        heardTo = lookedTo = 0;
-    }
+    if (otherLayout || otherReader) heardTo = lookedTo = 0;
     if (scale <= 0.0f || layout.area.isEmpty()) return dirty = true;     // the first drawing finds out about the pixels
     if (! tablesReady) makeTables();
     silent = allSilent();

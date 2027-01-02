@@ -10,7 +10,7 @@ namespace
 {
     constexpr int kChunk = 64;   // parameter update granularity (samples)
     constexpr float linkOfInit = 0.5f;
-    const juce::Identifier selectedSlotId ("selectedSlot"), learnedGainId ("learnedGain");
+    const juce::Identifier selectedSlotId ("selectedSlot"), learnedGainId ("learnedGain"), estimateWantedId ("autoGainByCurve");
 }
 
 void StCompProcessor::Refs::bind (juce::AudioProcessorValueTreeState& s)
@@ -232,6 +232,38 @@ void StCompProcessor::set (const juce::String& id, float normalised)
     p.endChangeGesture();
 }
 
+void StCompProcessor::change (const juce::String& id, float plain)
+{
+    auto& p = param (id);
+    st::ValueEntry::closeAny();                  // what was typed comes before this
+    st::WheelTurn::endAny();
+    undoManager.takeValues();
+    undoManager.beginNewTransaction();
+    set (id, p.convertTo0to1 (plain));
+    st::gesture::nameStep (p, &undoManager);
+}
+
+void StCompProcessor::setAutoGain (bool on)
+{
+    asOneStep (on ? "Auto Gain  On" : "Auto Gain  Off", [&]
+    {
+        if (on && ! (bool) uiState.getProperty (estimateWantedId, false)) set (ids::autoGainMode, 1.0f);
+        set (ids::autoGain, on ? 1.0f : 0.0f);
+    });
+}
+
+void StCompProcessor::setAutoGainMode (AutoGain mode)
+{
+    uiState.setProperty (estimateWantedId, mode == AutoGain::curve, nullptr);
+    change (ids::autoGainMode, (float) mode);
+}
+
+void StCompProcessor::stopListening (int except)
+{
+    for (int slot = 0; slot < kNumSlots; ++slot)
+        if (slot != except) set (slotId (slot, ids::scListen), 0.0f);
+}
+
 void StCompProcessor::setStyle (int slot, int style)
 {
     asOneStep ("Style  " + juce::String (getStyleInfo (style).name), [&]
@@ -258,7 +290,7 @@ int StCompProcessor::addSlot()
     for (int slot = 1; slot < kNumSlots; ++slot)
         if (! isSlotOn (slot))
         {
-            asOneStep ("Add Comp " + juce::String (slot + 1), [&] { setToInit (slot); set (slotOnId (slot), 1.0f); });
+            asOneStep ("Add " + slotName (slot), [&] { setToInit (slot); set (slotOnId (slot), 1.0f); });
             setSelectedSlot (slot);
             return slot;
         }
@@ -267,18 +299,18 @@ int StCompProcessor::addSlot()
 
 void StCompProcessor::removeSlot (int slot)
 {
-    if (slot > 0 && isSlotOn (slot)) asOneStep ("Remove Comp " + juce::String (slot + 1), [&] { set (slotOnId (slot), 0.0f); });
+    if (slot > 0 && isSlotOn (slot)) asOneStep ("Remove " + slotName (slot), [&] { set (slotOnId (slot), 0.0f); });
 }
 
 void StCompProcessor::resetSlot (int slot)
 {
-    asOneStep ("Reset Comp " + juce::String (slot + 1), [&] { setToInit (slot); });
+    asOneStep ("Reset " + slotName (slot), [&] { setToInit (slot); });
 }
 
 void StCompProcessor::copySlot (int from, int to)
 {
     if (from == to) return;
-    asOneStep ("Comp " + juce::String (from + 1) + " to Comp " + juce::String (to + 1), [&]
+    asOneStep (slotName (from) + " to " + slotName (to), [&]
     {
         for (auto& base : getSlotIds()) set (slotId (to, base), base == ids::scListen ? 0.0f : param (slotId (from, base)).getValue());
         if (to > 0) set (slotOnId (to), 1.0f);
@@ -288,7 +320,7 @@ void StCompProcessor::copySlot (int from, int to)
 void StCompProcessor::swapSlots (int a, int b)
 {
     if (a == b || ! isSlotOn (a) || ! isSlotOn (b)) return;
-    asOneStep ("Swap Comp " + juce::String (a + 1) + " and " + juce::String (b + 1), [&]
+    asOneStep ("Swap " + slotName (a) + " and " + slotName (b), [&]
     {
         auto swap = [&] (const juce::String& first, const juce::String& second)
         {
@@ -365,8 +397,7 @@ void StCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
     for (int c = 0; c < channels; ++c) sanitize (main.getWritePointer (c), total);
 
     // (a buffer that refers to the host's channels: no copy, no allocation)
-    auto sc = (getBusCount (true) > 1 && getChannelCountOfBus (true, 1) > 0)
-                  ? getBusBuffer (buffer, true, 1) : juce::AudioBuffer<float>();
+    auto sc = hasSidechainInput() ? getBusBuffer (buffer, true, 1) : juce::AudioBuffer<float>();
     const bool hasSc = sc.getNumChannels() > 0 && sc.getNumSamples() >= total;
     if (hasSc)
     {

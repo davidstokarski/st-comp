@@ -233,13 +233,13 @@ juce::StringArray getReleasedStyleNames()
 juce::PopupMenu buildStyleMenu (int current)
 {
     juce::PopupMenu m;
-    for (auto [family, title] : { std::pair<Family, const char*> { Family::modern, "Modern" }, { Family::vintage, "Vintage" } })
+    for (const char* title : { "Modern", "Vintage", "Upward Compression" })
     {
         m.addSectionHeader (title);
         for (int i = 0; i < kNumStyles; ++i)
         {
             const auto& s = getStyleInfo (i);
-            if (s.family != family) continue;
+            if (juce::String (title) != (s.upward ? "Upward Compression" : s.family == Family::vintage ? "Vintage" : "Modern")) continue;
             m.addItem (juce::PopupMenu::Item (juce::String (s.name) + juce::String (juce::CharPointer_UTF8 ("  \xe2\x80\x94  ")) + s.character)
                            .setID (i + 1).setTicked (current == i));
         }
