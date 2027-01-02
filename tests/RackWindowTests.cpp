@@ -364,6 +364,81 @@ void testClosedWhileHeld()
     }
 }
 
+/** The wheel as it comes from the system: a handle stays in hand while it moves away from under the resting mouse. */
+void testWheel()
+{
+    std::cout << "  the wheel under a resting mouse\n";
+    Window w;
+    w.p.addSlot();
+    w.ed->setVisible (true);
+    w.ed->addToDesktop (juce::ComponentPeer::windowIsTemporary);
+    w.settle();
+    w.frames();
+    auto turn = [&w] (juce::Component& c, juce::Point<float> at, int notches, int mods = 0) { st::testing::turnWheel (*w.ed, c, at, notches, mods, [&w] { w.frames (2); }); };
+    const auto shift = (int) juce::ModifierKeys::shiftModifier;
+    auto near = [] (float a, float b, float e) { return std::abs (a - b) < e; };
+    const auto threshold = slotId (1, ids::threshold), low = slotId (1, ids::scLowCut), high = slotId (1, ids::scHighCut), q = slotId (1, ids::scBellQ);
+
+    auto& level = w.e->getLevelDisplay();
+    for (const int mods : { 0, shift })
+    {
+        w.set (threshold, -30.0f);
+        w.frames();
+        const auto before = valuesOf (w.p);
+        turn (level, level.handleBounds().getCentre(), 60, mods);
+        const float want = mods == 0 ? 12.0f : 3.0f;
+        check (near (w.plain (threshold), want - 30.0f, 0.03f) && changedSince (w.p, before).size() == 1, "60 notches on the threshold are " + juce::String (want, 0) + " dB: " + juce::String (w.plain (threshold) + 30.0f, 2));
+    }
+    const float there = w.plain (threshold);
+    turn (level, { 200.0f, 30.0f }, 5);
+    check (juce::exactlyEqual (w.plain (threshold), there), "elsewhere the wheel has let go of it");
+
+    // the side chain: each handle its own value, the next one at once
+    w.e->openSidechain();
+    w.frames();
+    auto& side = w.e->getSidechainPopover()->getDisplay();
+    for (const int mods : { 0, shift })
+    {
+        w.set (low, 100.0f);
+        w.set (high, 6000.0f);
+        w.set (slotId (1, ids::scBellFreq), 800.0f);
+        w.set (slotId (1, ids::scBellGain), 6.0f);
+        w.set (q, 0.5f);
+        w.frames();
+        const juce::String ids[] { low, q, high };
+        for (const int h : { 0, 1, 2, 0 })
+        {
+            const auto before = valuesOf (w.p);
+            auto& p = w.p.param (ids[h]);
+            const float from = p.getValue();
+            const int notches = h == 2 ? 20 : 60;
+            turn (side, side.getHandleBounds (h).getCentre(), notches, mods);
+            const float want = juce::jmin (1.0f, from + 0.005f * (float) notches * (mods == 0 ? 1.0f : 0.25f));
+            const auto changed = changedSince (w.p, before);
+            check (near (p.getValue(), want, 0.004f) && changed.size() == 1 && changed[0] == ids[h],
+                   "handle " + juce::String (h) + ": " + juce::String (notches) + " notches turn it from " + juce::String (from, 3) + " to " + juce::String (p.getValue(), 3) + " and nothing else (" + changed.joinIntoString (", ") + ")");
+        }
+    }
+
+    // the curves in the tiles have no handle for it
+    const auto before = valuesOf (w.p);
+    turn (w.e->getSlotRow().getTile (1), { 70.0f, 90.0f }, 5);
+    check (changedSince (w.p, before).isEmpty(), "over a tile the wheel changes nothing (" + changedSince (w.p, before).joinIntoString (", ") + ")");
+    w.ed->removeFromDesktop();
+}
+
+/** A text field that is only looked at, or emptied. */
+void testUntouchedFields()
+{
+    std::cout << "  text fields left as they are\n";
+    Window w;
+    w.p.addSlot();
+    w.e->openSidechain();
+    w.frames();
+    const int tried = st::testing::checkUntouchedFields (*w.ed, check);
+    check (tried > 20, juce::String (tried) + " values have a text field");
+}
+
 /** The card in the multiview has the selected compressor's controls. */
 void testCard()
 {
@@ -396,6 +471,8 @@ int runRackWindowTests (int& numChecks)
     testSelection();
     testSwitches();
     testClosedWhileHeld();
+    testWheel();
+    testUntouchedFields();
     testCard();
     std::cout << "  " << checks << " checks, " << failures << " failures\n";
     numChecks += checks;

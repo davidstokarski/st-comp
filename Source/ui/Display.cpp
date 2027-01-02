@@ -356,7 +356,8 @@ void LevelDisplay::mouseDoubleClick (const juce::MouseEvent& e)
 
 void LevelDisplay::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    if (! dragging && overThreshold (e.position)) wheel.turn (proc.param (id (ids::threshold)), &proc.undoManager, e, w);
+    if (! wheel.goesOn (e) || ! wheelOnLine) wheelOnLine = overThreshold (e.position);
+    if (! dragging && wheelOnLine) wheel.turn (proc.param (id (ids::threshold)), &proc.undoManager, e, w);
 }
 
 //==============================================================================
@@ -725,7 +726,7 @@ SidechainDisplay::SidechainDisplay (StCompProcessor& p, int s) : proc (p), slot 
 #else
     const juce::String alt ("Alt");
 #endif
-    setTooltip ("What the detector hears, and the side-chain filter. Drag the handles, with " + alt + " to hear it while you do; wheel on the bell changes its width; double-click turns a handle off.");
+    setTooltip ("What the detector hears, and the side-chain filter. Drag the handles, with " + alt + " to hear it while you do; the wheel moves a cut and sets the width of the bell; double-click turns a handle off.");
 }
 
 bool SidechainDisplay::isOn (int which) const
@@ -966,9 +967,16 @@ void SidechainDisplay::paintHandles (juce::Graphics& g)
     }
 }
 
+/** The handle under the pointer; while the wheel turns one, that one, also when it has moved away from there. */
+int SidechainDisplay::turnedHandle (const juce::MouseEvent& e)
+{
+    if (! wheel.goesOn (e) || wheelOn < 0) wheelOn = handleAt (e.position);
+    return wheelOn;
+}
+
 void SidechainDisplay::mouseMove (const juce::MouseEvent& e)
 {
-    const int h = handleAt (e.position);
+    const int h = turnedHandle (e);
     const bool phones = h >= 0 && h == hover && label (h).listen.contains (e.position);
     if (h != hover || phones != overListen) { hover = h; overListen = phones; repaint(); }
     setMouseCursor (phones ? juce::MouseCursor::PointingHandCursor
@@ -1053,7 +1061,8 @@ void SidechainDisplay::mouseDoubleClick (const juce::MouseEvent& e)
 
 void SidechainDisplay::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    if (! isHeld() && handleAt (e.position) == 1) wheel.turn (proc.param (id (ids::scBellQ)), &proc.undoManager, e, w);
+    const int h = turnedHandle (e);
+    if (! isHeld() && h >= 0) wheel.turn (proc.param (id (h == 0 ? ids::scLowCut : h == 1 ? ids::scBellQ : ids::scHighCut)), &proc.undoManager, e, w);
 }
 
 } // namespace stcomp

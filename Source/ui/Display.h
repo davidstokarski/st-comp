@@ -68,6 +68,7 @@ private:
     float dragStartDb = 0.0f;
     st::PointerTrail trail;
     st::WheelTurn wheel;
+    bool wheelOnLine = false;           // where its turn began
     float shownThreshold = 0.0f;        // only tick() moves it, and has both places painted: the parameter can change at any time, also in between
     int shownStyle = -1, pictures = 0;
     bool upward = false;                // the colour of the gain change, likewise
@@ -202,8 +203,8 @@ private:
 
 //==============================================================================
 /** The side-chain filter: the detector's spectrum (before the filter, grey threads) with the filter response on top in
-    warm white and three handles: low cut (drag sideways), bell (drag anywhere, wheel = Q) and high cut. Double-click a handle to turn
-    it off. Alt-drag one, or press the headphones beside its value, to hear what the detector hears. */
+    warm white and three handles: low cut (drag sideways), bell (drag anywhere, wheel = Q) and high cut. The wheel moves a cut, too.
+    Double-click a handle to turn it off. Alt-drag one, or press the headphones beside its value, to hear what the detector hears. */
 class SidechainDisplay : public juce::Component, public juce::SettableTooltipClient
 {
 public:
@@ -252,6 +253,7 @@ private:
     juce::Point<float> dragStart;
     st::PointerTrail trail;
     st::WheelTurn wheel;
+    int wheelOn = -1;                // the handle its turn began on
     struct Label { juce::String text; juce::Rectangle<float> area, listen; };
     static constexpr float minHz = 20.0f, maxHz = 20000.0f, minDb = -90.0f, maxDb = 0.0f, eqRange = 30.0f;
 
@@ -270,6 +272,7 @@ private:
     void letGo();
     juce::Rectangle<float> handle (int which) const;
     int handleAt (juce::Point<float>) const;
+    int turnedHandle (const juce::MouseEvent&);
 };
 
 } // namespace stcomp
